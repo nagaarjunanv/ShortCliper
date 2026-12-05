@@ -39,7 +39,19 @@ enum class CaptionFont(val label: String, val assetFile: String) {
 enum class CaptionAnimation(val label: String, val subtitle: String) {
     POP_BOUNCE("Pop & Bounce", "Active word springs up 1.18x as spoken"),
     ONE_BY_ONE("One-By-One", "Ultra-punchy single word pop at center"),
-    WORD_BUILD_UP("Word Build-Up", "Words appear sequentially in place")
+    WORD_BUILD_UP("Word Build-Up", "Words appear sequentially in place"),
+    KARAOKE_GLOW("Karaoke Glow", "Active word illuminates in vivid contrast"),
+    SLIDE_UP("Slide Up", "Lines glide upward with smooth fade"),
+    NEON_PULSE("Neon Pulse", "Rhythmic pulse glow on every beat")
+}
+
+enum class VideoFilterPreset(val label: String) {
+    NORMAL("Normal"),
+    VIBRANT_POP("Vibrant Pop"),
+    WARM_GOLDEN("Warm Golden"),
+    COOL_CYBER("Cool Cyber"),
+    DRAMATIC_BW("Dramatic B&W"),
+    CRISP_BRIGHT("Crisp Bright")
 }
 
 data class ClipEditorState(
@@ -54,16 +66,31 @@ data class ClipEditorState(
     val blurRadius: Float = 16f,
     val fillBgColorHex: Long = 0xFF000000,
     val facecamCorner: FacecamCorner = FacecamCorner.TOP_LEFT,
+    val gamingTopSplitRatio: Float = 0.42f,
     val resolution: ExportResolution = ExportResolution.FHD_1080,
     val hookBannerEnabled: Boolean = true,
     val hookText: String = "WAIT FOR THE END! 😱🔥",
     val hookBgColorHex: Long = 0xFF141414,
     val hookTextColorHex: Long = 0xFFFACC15,
     val captionsEnabled: Boolean = true,
+    val forceUppercase: Boolean = true,
     val captionLanguage: CaptionLanguage = CaptionLanguage.TANGLISH,
     val captionFont: CaptionFont = CaptionFont.INTER_BLACK,
     val captionAnimation: CaptionAnimation = CaptionAnimation.POP_BOUNCE,
     val activeWordColorHex: Long = 0xFFFACC15,
     val inactiveWordColorHex: Long = 0xFFFFFFFF,
-    val captionBgColorHex: Long = 0xCC000000
+    val captionBgColorHex: Long = 0xCC000000,
+    val badgeEnabled: Boolean = false,
+    val badgeText: String = "VIRAL MOMENT",
+    val badgeColorHex: Long = 0xFFEF4444,
+    val filterPreset: VideoFilterPreset = VideoFilterPreset.NORMAL
+)
+
+data class GeneratedClipCandidate(
+    val index: Int,
+    val editorState: ClipEditorState,
+    val viralScore: Int,
+    val summary: String,
+    val whyViral: String,
+    val hashtags: String
 )

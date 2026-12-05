@@ -106,8 +106,8 @@ object ModelCatalog {
             tier = ModelTier.HIGH_ACCURACY,
             files = listOf(
                 ModelFileSpec(
-                    "Qwen3-4B_dynamic_wi4b32_afp32_gpu_composites.litertlm",
-                    "https://huggingface.co/litert-community/Qwen3-4B/resolve/main/Qwen3-4B_dynamic_wi4b32_afp32_gpu_composites.litertlm"
+                    "qwen3_4b_mixed_int4.litertlm",
+                    "https://huggingface.co/litert-community/Qwen3-4B/resolve/main/qwen3_4b_mixed_int4.litertlm"
                 )
             )
         )
