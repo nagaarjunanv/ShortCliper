@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "com.digiclips.pro"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.digiclips.pro"
