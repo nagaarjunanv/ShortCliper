@@ -1,7 +1,6 @@
 package com.digiclips.pro.video
 
 import android.content.Context
-import com.google.common.collect.ImmutableList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -18,6 +17,7 @@ import androidx.media3.effect.CanvasOverlay
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.SpeedChangeEffect
+import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
@@ -76,7 +76,7 @@ class Media3Clipper(private val context: Context) {
 
         // 3. Hook Banner + Word-by-Word Karaoke Captions via GPU CanvasOverlay
         if (state.hookBannerEnabled || state.captionsEnabled) {
-            val overlay = object : CanvasOverlay(/* useInputFrameSize= */ true) {
+            val overlay: TextureOverlay = object : CanvasOverlay(/* useInputFrameSize= */ true) {
                 private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
                 private val loadedTypeface: Typeface = runCatching {
                     Typeface.createFromAsset(context.assets, state.captionFont.assetFile)
@@ -124,7 +124,7 @@ class Media3Clipper(private val context: Context) {
                     }
                 }
             }
-            videoEffects += OverlayEffect(ImmutableList.of(overlay))
+            videoEffects += OverlayEffect(listOf(overlay))
         }
 
         val editedMediaItem = EditedMediaItem.Builder(clippedItem)
