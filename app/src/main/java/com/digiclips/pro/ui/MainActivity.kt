@@ -9,7 +9,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,12 +20,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.media3.common.util.UnstableApi
 import com.chaquo.python.Python
+import com.digiclips.pro.ai.QwenViralBrain
 import com.digiclips.pro.audio.AudioDecoder
 import com.digiclips.pro.audio.SherpaTranscriber
 import com.digiclips.pro.editor.ClipEditorState
+import com.digiclips.pro.models.ModelCatalog
 import com.digiclips.pro.models.ModelStorageManager
+import com.digiclips.pro.models.ModelTier
 import com.digiclips.pro.video.Media3Clipper
 import com.digiclips.pro.video.WordCue
 import kotlinx.coroutines.Dispatchers
@@ -35,15 +36,15 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 
-enum class Screen { HOME, MODELS, EDITOR }
+enum class Screen { HOME, MODELS, PIPELINE, EDITOR }
 
 class MainActivity : ComponentActivity() {
-    @OptIn(UnstableApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val storage = ModelStorageManager(applicationContext)
         val clipper = Media3Clipper(applicationContext)
+        val brain = QwenViralBrain()
 
         setContent {
             MaterialTheme {
@@ -55,11 +56,73 @@ class MainActivity : ComponentActivity() {
                 var isExporting by remember { mutableStateOf(false) }
                 var isTranscribing by remember { mutableStateOf(false) }
                 var editorStatus by remember { mutableStateOf("") }
+                var pipelineStage by remember { mutableIntStateOf(1) }
+                var pipelineMsg by remember { mutableStateOf("Starting...") }
 
-                // Android system Back button / gesture navigates back cleanly
                 BackHandler(enabled = screen != Screen.HOME) {
-                    if (!isExporting) {
+                    if (!isExporting && screen != Screen.PIPELINE) {
                         screen = Screen.HOME
+                    }
+                }
+
+                fun launchFullPipeline(uri: Uri, durationMs: Long, startMs: Long, endMs: Long) {
+                    screen = Screen.PIPELINE
+                    pipelineStage = 1
+                    pipelineMsg = "Preparing video window..."
+                    cues = emptyList()
+
+                    scope.launch {
+                        val dir = storage.modelsDir
+                        val activeId = storage.getActiveModelId()
+                        val activeModel = ModelCatalog.models.firstOrNull { it.id == activeId && it.tier != ModelTier.SPEECH }
+                        var hook = "WAIT FOR THE END! 😱🔥"
+                        var wordCues: List<WordCue> = emptyList()
+
+                        // Stage 2: Transcribe with Silero VAD + Whisper INT8 (if downloaded)
+                        pipelineStage = 2
+                        pipelineMsg = "Running Silero VAD + Whisper INT8..."
+                        withContext(Dispatchers.IO) {
+                            val transcriber = SherpaTranscriber(
+                                vadModelPath = File(dir, "silero_vad.onnx").absolutePath,
+                                whisperEncoderPath = File(dir, "tiny-encoder.int8.onnx").absolutePath,
+                                whisperDecoderPath = File(dir, "tiny-decoder.int8.onnx").absolutePath,
+                                whisperTokensPath = File(dir, "tiny-tokens.txt").absolutePath
+                            )
+                            if (transcriber.isReady()) {
+                                runCatching {
+                                    val pcm = AudioDecoder.decodeTo16kMonoFloat(context, uri, startMs, endMs)
+                                    wordCues = transcriber.transcribeToWordCues(pcm, editorState.captionLanguage.whisperCode)
+                                }
+                            }
+                        }
+
+                        // Stage 3: Qwen 3 Viral Brain (if downloaded)
+                        pipelineStage = 3
+                        pipelineMsg = "Scoring viral hook with Qwen 3..."
+                        if (activeModel != null && storage.isDownloaded(activeModel) && wordCues.isNotEmpty()) {
+                            runCatching {
+                                val modelPath = File(dir, activeModel.files.first().fileName).absolutePath
+                                brain.init(modelPath)
+                                val snippet = wordCues.take(80).joinToString(" ") { it.word }
+                                val jsonReply = brain.scoreCandidateTranscript(snippet)
+                                val parsed = JSONObject(jsonReply.substringAfter("{").let { "{$it" }.substringBeforeLast("}") + "}")
+                                hook = parsed.optString("hook_headline", hook)
+                            }
+                            brain.close()
+                        }
+
+                        // Stage 4: Open Clip Studio Editor
+                        pipelineStage = 4
+                        cues = wordCues
+                        editorStatus = if (wordCues.isEmpty()) "Ready (download Silero VAD + Whisper in Model Manager for auto-captions)" else "Transcribed ${wordCues.size} words"
+                        editorState = editorState.copy(
+                            sourceUriString = uri.toString(),
+                            totalDurationMs = durationMs.coerceAtLeast(1000L),
+                            startMs = startMs.coerceAtLeast(0L),
+                            endMs = endMs.coerceAtLeast(1000L).coerceAtMost(durationMs.coerceAtLeast(1000L)),
+                            hookText = hook
+                        )
+                        screen = Screen.EDITOR
                     }
                 }
 
@@ -67,93 +130,85 @@ class MainActivity : ComponentActivity() {
                     Screen.HOME -> HomeScreen(
                         storage = storage,
                         onOpenModels = { screen = Screen.MODELS },
-                        onPickVideoForEditor = { uri, durationMs, startMs, endMs ->
-                            cues = emptyList()
-                            editorStatus = ""
-                            editorState = editorState.copy(
-                                sourceUriString = uri.toString(),
-                                totalDurationMs = durationMs.coerceAtLeast(1000L),
-                                startMs = startMs.coerceAtLeast(0L),
-                                endMs = endMs.coerceAtLeast(1000L).coerceAtMost(durationMs.coerceAtLeast(1000L))
-                            )
-                            screen = Screen.EDITOR
-                        }
+                        onStartPipeline = { uri, dur, st, en -> launchFullPipeline(uri, dur, st, en) }
                     )
                     Screen.MODELS -> ModelManagerScreen(
                         storage = storage,
                         onDone = { screen = Screen.HOME }
                     )
-                    Screen.EDITOR -> Box(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
-                        ClipStudioEditorScreen(
-                            initialState = editorState,
-                            cues = cues,
-                            isExporting = isExporting,
-                            isTranscribing = isTranscribing,
-                            statusMessage = editorStatus,
-                            onTranscribe = { state ->
-                                scope.launch {
-                                    isTranscribing = true
-                                    editorStatus = "Extracting 16 kHz audio & running Silero VAD + Whisper..."
-                                    val result = withContext(Dispatchers.IO) {
-                                        runCatching {
-                                            val dir = storage.modelsDir
-                                            val transcriber = SherpaTranscriber(
-                                                vadModelPath = File(dir, "silero_vad.onnx").absolutePath,
-                                                whisperEncoderPath = File(dir, "tiny-encoder.int8.onnx").absolutePath,
-                                                whisperDecoderPath = File(dir, "tiny-decoder.int8.onnx").absolutePath,
-                                                whisperTokensPath = File(dir, "tiny-tokens.txt").absolutePath
-                                            )
-                                            if (!transcriber.isReady()) {
-                                                error("Download 'Silero VAD' & 'Whisper Tiny INT8' in AI Model Manager first.")
-                                            }
-                                            val pcm = AudioDecoder.decodeTo16kMonoFloat(
-                                                context, Uri.parse(state.sourceUriString), state.startMs, state.endMs
-                                            )
-                                            transcriber.transcribeToWordCues(pcm, state.captionLanguage.whisperCode)
+                    Screen.PIPELINE -> PipelineScreen(
+                        currentStage = pipelineStage,
+                        stageMessage = pipelineMsg,
+                        onCancel = { screen = Screen.HOME }
+                    )
+                    Screen.EDITOR -> ClipStudioEditorScreen(
+                        initialState = editorState,
+                        cues = cues,
+                        isExporting = isExporting,
+                        isTranscribing = isTranscribing,
+                        statusMessage = editorStatus,
+                        onTranscribe = { state ->
+                            scope.launch {
+                                isTranscribing = true
+                                editorStatus = "Extracting 16 kHz audio & running Silero VAD + Whisper..."
+                                val result = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val dir = storage.modelsDir
+                                        val transcriber = SherpaTranscriber(
+                                            vadModelPath = File(dir, "silero_vad.onnx").absolutePath,
+                                            whisperEncoderPath = File(dir, "tiny-encoder.int8.onnx").absolutePath,
+                                            whisperDecoderPath = File(dir, "tiny-decoder.int8.onnx").absolutePath,
+                                            whisperTokensPath = File(dir, "tiny-tokens.txt").absolutePath
+                                        )
+                                        if (!transcriber.isReady()) {
+                                            error("Download 'Silero VAD' & 'Whisper Tiny INT8' in AI Model Manager first.")
                                         }
-                                    }
-                                    isTranscribing = false
-                                    result.onSuccess {
-                                        cues = it
-                                        editorStatus = "Transcribed ${it.size} complete words."
-                                    }.onFailure {
-                                        editorStatus = "Transcribe error: ${it.message}"
+                                        val pcm = AudioDecoder.decodeTo16kMonoFloat(
+                                            context, Uri.parse(state.sourceUriString), state.startMs, state.endMs
+                                        )
+                                        transcriber.transcribeToWordCues(pcm, state.captionLanguage.whisperCode)
                                     }
                                 }
-                            },
-                            onExport = { updated ->
-                                editorState = updated
-                                isExporting = true
-                                editorStatus = "Rendering 9:16 MP4 via Media3 GPU..."
-                                clipper.exportToMovies(
-                                    sourceUri = Uri.parse(updated.sourceUriString),
-                                    state = updated,
-                                    cues = cues,
-                                    onComplete = { savedPath ->
-                                        isExporting = false
-                                        editorStatus = "Saved to $savedPath"
-                                    },
-                                    onError = { err ->
-                                        isExporting = false
-                                        editorStatus = "Export failed: $err"
-                                    }
-                                )
-                            },
-                            onBack = { if (!isExporting) screen = Screen.HOME }
-                        )
-                    }
+                                isTranscribing = false
+                                result.onSuccess {
+                                    cues = it
+                                    editorStatus = "Transcribed ${it.size} complete words."
+                                }.onFailure {
+                                    editorStatus = "Transcribe note: ${it.message}"
+                                }
+                            }
+                        },
+                        onExport = { updated ->
+                            editorState = updated
+                            isExporting = true
+                            editorStatus = "Rendering 9:16 MP4 via Media3 GPU..."
+                            clipper.exportToMovies(
+                                sourceUri = Uri.parse(updated.sourceUriString),
+                                state = updated,
+                                cues = cues,
+                                onComplete = { savedPath ->
+                                    isExporting = false
+                                    editorStatus = "Saved to $savedPath"
+                                },
+                                onError = { err ->
+                                    isExporting = false
+                                    editorStatus = "Export failed: $err"
+                                }
+                            )
+                        },
+                        onBack = { if (!isExporting) screen = Screen.HOME }
+                    )
                 }
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     storage: ModelStorageManager,
     onOpenModels: () -> Unit,
-    onPickVideoForEditor: (Uri, Long, Long, Long) -> Unit
+    onStartPipeline: (Uri, Long, Long, Long) -> Unit
 ) {
     val context = LocalContext.current
     var videoUrl by remember { mutableStateOf("") }
@@ -169,7 +224,7 @@ fun HomeScreen(
                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 30_000L
             }.getOrDefault(30_000L)
             retriever.release()
-            onPickVideoForEditor(uri, durationMs, 0L, minOf(30_000L, durationMs))
+            onStartPipeline(uri, durationMs, 0L, minOf(30_000L, durationMs))
         }
     }
 
@@ -209,7 +264,7 @@ fun HomeScreen(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth().height(52.dp)
             ) {
-                Text("Pick Local Video & Open Clip Studio", fontWeight = FontWeight.SemiBold)
+                Text("Pick Local Video & Run AI Pipeline", fontWeight = FontWeight.SemiBold)
             }
 
             OutlinedTextField(
@@ -239,7 +294,7 @@ fun HomeScreen(
                             val cands = obj.optJSONArray("candidates")
                             if (streamUrl.isNotBlank() && cands != null && cands.length() > 0) {
                                 val first = cands.getJSONObject(0)
-                                onPickVideoForEditor(
+                                onStartPipeline(
                                     Uri.parse(streamUrl),
                                     durationMs,
                                     first.optLong("start_ms", 0L),

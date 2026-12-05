@@ -2,10 +2,17 @@ package com.digiclips.pro.editor
 
 enum class CanvasLayoutMode(val label: String) {
     BLUR_BG("Blur BG"),
-    BLACK_BG("Black BG"),
+    FILL_BG("Fill Color"),
     FULL_CROP("Full Crop"),
     GAMING_SPLIT("Gaming Layout"),
     FACE_TRACK("Face Track")
+}
+
+enum class FacecamCorner(val label: String) {
+    TOP_LEFT("Top-Left"),
+    TOP_RIGHT("Top-Right"),
+    BOTTOM_LEFT("Bottom-Left"),
+    BOTTOM_RIGHT("Bottom-Right")
 }
 
 enum class ExportResolution(val label: String, val width: Int, val height: Int) {
@@ -44,6 +51,9 @@ data class ClipEditorState(
     val playbackSpeed: Float = 1.0f,
     val isVertical916: Boolean = true,
     val layoutMode: CanvasLayoutMode = CanvasLayoutMode.BLUR_BG,
+    val blurRadius: Float = 16f,
+    val fillBgColorHex: Long = 0xFF000000,
+    val facecamCorner: FacecamCorner = FacecamCorner.TOP_LEFT,
     val resolution: ExportResolution = ExportResolution.FHD_1080,
     val hookBannerEnabled: Boolean = true,
     val hookText: String = "WAIT FOR THE END! 😱🔥",

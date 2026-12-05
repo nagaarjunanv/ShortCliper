@@ -2,6 +2,7 @@ package com.digiclips.pro.video
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -15,22 +16,30 @@ import android.provider.MediaStore
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.OverlaySettings
+import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
+import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.CanvasOverlay
+import androidx.media3.effect.Crop
+import androidx.media3.effect.GaussianBlur
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.SpeedChangeEffect
+import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import com.digiclips.pro.editor.CanvasLayoutMode
 import com.digiclips.pro.editor.ClipEditorState
+import com.digiclips.pro.editor.FacecamCorner
 import java.io.File
 
 data class WordCue(val word: String, val startUs: Long, val endUs: Long)
@@ -48,7 +57,10 @@ class Media3Clipper(private val context: Context) {
         val fileName = "DigiClip_${System.currentTimeMillis()}.mp4"
         val tempFile = File(context.cacheDir, fileName)
 
-        val clippedItem = MediaItem.Builder()
+        val outW = if (state.isVertical916) state.resolution.width else 1920
+        val outH = if (state.isVertical916) state.resolution.height else 1080
+
+        val baseClip = MediaItem.Builder()
             .setUri(sourceUri)
             .setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder()
@@ -58,81 +70,15 @@ class Media3Clipper(private val context: Context) {
             )
             .build()
 
-        val videoEffects = mutableListOf<Effect>()
         val audioProcessors = mutableListOf<AudioProcessor>()
-
+        val speedEffects = mutableListOf<Effect>()
         if (state.playbackSpeed != 1.0f) {
-            videoEffects += SpeedChangeEffect(state.playbackSpeed)
+            speedEffects += SpeedChangeEffect(state.playbackSpeed)
             audioProcessors += SonicAudioProcessor().apply { setSpeed(state.playbackSpeed) }
         }
 
-        val layoutConst = when (state.layoutMode) {
-            CanvasLayoutMode.FULL_CROP, CanvasLayoutMode.FACE_TRACK -> Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
-            else -> Presentation.LAYOUT_SCALE_TO_FIT
-        }
-        if (state.isVertical916) {
-            videoEffects += Presentation.createForWidthAndHeight(
-                state.resolution.width,
-                state.resolution.height,
-                layoutConst
-            )
-        } else {
-            videoEffects += Presentation.createForWidthAndHeight(1920, 1080, Presentation.LAYOUT_SCALE_TO_FIT)
-        }
-
-        if (state.hookBannerEnabled || state.captionsEnabled) {
-            val overlay: TextureOverlay = object : CanvasOverlay(/* useInputFrameSize= */ true) {
-                private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-                private val loadedTypeface: Typeface = runCatching {
-                    Typeface.createFromAsset(context.assets, state.captionFont.assetFile)
-                }.getOrElse { Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
-
-                private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    typeface = loadedTypeface
-                    textAlign = Paint.Align.CENTER
-                }
-
-                override fun onDraw(canvas: Canvas, presentationTimeUs: Long) {
-                    canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-                    val w = canvas.width.toFloat()
-                    val h = canvas.height.toFloat()
-
-                    if (state.hookBannerEnabled && state.hookText.isNotBlank()) {
-                        textPaint.textSize = w * 0.048f
-                        textPaint.color = state.hookTextColorHex.toInt()
-                        val textW = textPaint.measureText(state.hookText)
-                        val padX = w * 0.04f
-                        val padY = h * 0.014f
-                        val cx = w / 2f
-                        val cy = h * 0.14f
-                        bgPaint.color = state.hookBgColorHex.toInt()
-                        val rect = RectF(cx - textW / 2f - padX, cy - textPaint.textSize, cx + textW / 2f + padX, cy + padY)
-                        canvas.drawRoundRect(rect, 20f, 20f, bgPaint)
-                        canvas.drawText(state.hookText, cx, cy, textPaint)
-                    }
-
-                    if (state.captionsEnabled && cues.isNotEmpty()) {
-                        val activeCue = cues.firstOrNull { presentationTimeUs in it.startUs..it.endUs }
-                        if (activeCue != null) {
-                            textPaint.textSize = w * 0.062f
-                            textPaint.color = state.activeWordColorHex.toInt()
-                            val cx = w / 2f
-                            val cy = h * 0.76f
-                            val tw = textPaint.measureText(activeCue.word)
-                            bgPaint.color = state.captionBgColorHex.toInt()
-                            val rect = RectF(cx - tw / 2f - 28f, cy - textPaint.textSize, cx + tw / 2f + 28f, cy + 20f)
-                            canvas.drawRoundRect(rect, 18f, 18f, bgPaint)
-                            canvas.drawText(activeCue.word, cx, cy, textPaint)
-                        }
-                    }
-                }
-            }
-            videoEffects += OverlayEffect(listOf(overlay))
-        }
-
-        val editedMediaItem = EditedMediaItem.Builder(clippedItem)
-            .setEffects(Effects(audioProcessors, videoEffects))
-            .build()
+        val captionOverlay = buildOverlayEffect(state)
+        val clipDurationMs = ((state.endMs - state.startMs) / state.playbackSpeed).toLong().coerceAtLeast(1000L)
 
         val transformer = Transformer.Builder(context)
             .setVideoMimeType(MimeTypes.VIDEO_H264)
@@ -151,7 +97,173 @@ class Media3Clipper(private val context: Context) {
             })
             .build()
 
-        transformer.start(editedMediaItem, tempFile.absolutePath)
+        val composition: Composition = when {
+            state.isVertical916 && state.layoutMode == CanvasLayoutMode.BLUR_BG -> {
+                // Layer 0: Blurred full-screen 9:16 background (audio removed)
+                val bgEffects = speedEffects + listOf(
+                    Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP),
+                    GaussianBlur(state.blurRadius.coerceIn(1f, 25f))
+                )
+                val bgItem = EditedMediaItem.Builder(baseClip)
+                    .setRemoveAudio(true)
+                    .setEffects(Effects(emptyList(), bgEffects))
+                    .build()
+
+                // Layer 1: Crisp centered 16:9 content + Hook & Captions
+                val fgEffects = speedEffects + listOf(
+                    Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT)
+                ) + listOfNotNull(captionOverlay)
+                val fgItem = EditedMediaItem.Builder(baseClip)
+                    .setEffects(Effects(audioProcessors, fgEffects))
+                    .build()
+
+                Composition.Builder(
+                    EditedMediaItemSequence.Builder(bgItem).build(),
+                    EditedMediaItemSequence.Builder(fgItem).build()
+                ).setVideoCompositorSettings(simpleCompositor(outW, outH)).build()
+            }
+
+            state.isVertical916 && state.layoutMode == CanvasLayoutMode.FILL_BG -> {
+                // Layer 0: Solid Fill Color Bitmap
+                val bgFile = createSolidColorPng(outW, outH, state.fillBgColorHex.toInt())
+                val bgMedia = MediaItem.Builder()
+                    .setUri(Uri.fromFile(bgFile))
+                    .setImageDurationMs(clipDurationMs)
+                    .build()
+                val bgItem = EditedMediaItem.Builder(bgMedia)
+                    .setFrameRate(30)
+                    .build()
+
+                // Layer 1: Centered video + Captions
+                val fgEffects = speedEffects + listOf(
+                    Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT)
+                ) + listOfNotNull(captionOverlay)
+                val fgItem = EditedMediaItem.Builder(baseClip)
+                    .setEffects(Effects(audioProcessors, fgEffects))
+                    .build()
+
+                Composition.Builder(
+                    EditedMediaItemSequence.Builder(bgItem).build(),
+                    EditedMediaItemSequence.Builder(fgItem).build()
+                ).setVideoCompositorSettings(simpleCompositor(outW, outH)).build()
+            }
+
+            state.isVertical916 && state.layoutMode == CanvasLayoutMode.GAMING_SPLIT -> {
+                // Layer 0: Gameplay Bottom 60%
+                val gameEffects = speedEffects + listOf(
+                    Crop(-0.55f, 0.55f, -1f, 1f),
+                    Presentation.createForWidthAndHeight(outW, (outH * 0.60f).toInt(), Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
+                )
+                val gameItem = EditedMediaItem.Builder(baseClip)
+                    .setEffects(Effects(audioProcessors, gameEffects))
+                    .build()
+
+                // Layer 1: Streamer Facecam Top 40%
+                val camCrop = when (state.facecamCorner) {
+                    FacecamCorner.TOP_LEFT -> Crop(-1f, -0.35f, 0.25f, 1f)
+                    FacecamCorner.TOP_RIGHT -> Crop(0.35f, 1f, 0.25f, 1f)
+                    FacecamCorner.BOTTOM_LEFT -> Crop(-1f, -0.35f, -1f, -0.25f)
+                    FacecamCorner.BOTTOM_RIGHT -> Crop(0.35f, 1f, -1f, -0.25f)
+                }
+                val camEffects = speedEffects + listOf(
+                    camCrop,
+                    Presentation.createForWidthAndHeight(outW, (outH * 0.40f).toInt(), Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
+                ) + listOfNotNull(captionOverlay)
+                val camItem = EditedMediaItem.Builder(baseClip)
+                    .setRemoveAudio(true)
+                    .setEffects(Effects(emptyList(), camEffects))
+                    .build()
+
+                Composition.Builder(
+                    EditedMediaItemSequence.Builder(gameItem).build(),
+                    EditedMediaItemSequence.Builder(camItem).build()
+                ).setVideoCompositorSettings(object : VideoCompositorSettings {
+                    override fun getOutputSize(inputSizes: MutableList<Size>): Size = Size(outW, outH)
+                    override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
+                        return if (inputId == 0) {
+                            StaticOverlaySettings.Builder()
+                                .setOverlayFrameAnchor(0f, -1f)
+                                .setBackgroundFrameAnchor(0f, -1f)
+                                .build()
+                        } else {
+                            StaticOverlaySettings.Builder()
+                                .setOverlayFrameAnchor(0f, 1f)
+                                .setBackgroundFrameAnchor(0f, 1f)
+                                .build()
+                        }
+                    }
+                }).build()
+            }
+
+            else -> {
+                // Full Crop / Face Track / 16:9 Landscape
+                val layoutConst = if (state.layoutMode == CanvasLayoutMode.FULL_CROP || state.layoutMode == CanvasLayoutMode.FACE_TRACK) {
+                    Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                } else {
+                    Presentation.LAYOUT_SCALE_TO_FIT
+                }
+                val fx = speedEffects + listOf(
+                    Presentation.createForWidthAndHeight(outW, outH, layoutConst)
+                ) + listOfNotNull(captionOverlay)
+                val singleItem = EditedMediaItem.Builder(baseClip)
+                    .setEffects(Effects(audioProcessors, fx))
+                    .build()
+                Composition.Builder(EditedMediaItemSequence.Builder(singleItem).build()).build()
+            }
+        }
+
+        transformer.start(composition, tempFile.absolutePath)
+    }
+
+    private fun simpleCompositor(w: Int, h: Int) = object : VideoCompositorSettings {
+        override fun getOutputSize(inputSizes: MutableList<Size>): Size = Size(w, h)
+        override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings =
+            StaticOverlaySettings.Builder().build()
+    }
+
+    private fun createSolidColorPng(w: Int, h: Int, colorInt: Int): File {
+        val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(colorInt)
+        val f = File(context.cacheDir, "fill_bg_${colorInt}.png")
+        f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+        return f
+    }
+
+    private fun buildOverlayEffect(state: ClipEditorState): OverlayEffect? {
+        if (!state.hookBannerEnabled && !state.captionsEnabled) return null
+        val overlay: TextureOverlay = object : CanvasOverlay(true) {
+            private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            private val loadedTypeface: Typeface = runCatching {
+                Typeface.createFromAsset(context.assets, state.captionFont.assetFile)
+            }.getOrElse { Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+
+            private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = loadedTypeface
+                textAlign = Paint.Align.CENTER
+            }
+
+            override fun onDraw(canvas: Canvas, presentationTimeUs: Long) {
+                canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                val w = canvas.width.toFloat()
+                val h = canvas.height.toFloat()
+
+                if (state.hookBannerEnabled && state.hookText.isNotBlank()) {
+                    textPaint.textSize = w * 0.048f
+                    textPaint.color = state.hookTextColorHex.toInt()
+                    val textW = textPaint.measureText(state.hookText)
+                    val padX = w * 0.04f
+                    val padY = h * 0.014f
+                    val cx = w / 2f
+                    val cy = h * 0.14f
+                    bgPaint.color = state.hookBgColorHex.toInt()
+                    val rect = RectF(cx - textW / 2f - padX, cy - textPaint.textSize, cx + textW / 2f + padX, cy + padY)
+                    canvas.drawRoundRect(rect, 20f, 20f, bgPaint)
+                    canvas.drawText(state.hookText, cx, cy, textPaint)
+                }
+            }
+        }
+        return OverlayEffect(listOf(overlay))
     }
 
     private fun saveToMoviesDigiClipsPro(srcFile: File, displayName: String): String {
