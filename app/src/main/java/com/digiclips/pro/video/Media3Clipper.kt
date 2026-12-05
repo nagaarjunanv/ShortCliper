@@ -47,6 +47,51 @@ data class WordCue(val word: String, val startUs: Long, val endUs: Long)
 @UnstableApi
 class Media3Clipper(private val context: Context) {
 
+    suspend fun renderClipToCacheSuspend(
+        sourceUri: Uri,
+        state: ClipEditorState,
+        cues: List<WordCue>,
+        clipIndex: Int
+    ): File = kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+        val outFile = File(context.cacheDir, "rendered_clip_${clipIndex}_${System.currentTimeMillis()}.mp4")
+        val outW = if (state.isVertical916) state.resolution.width else 1920
+        val outH = if (state.isVertical916) state.resolution.height else 1080
+        val baseClip = MediaItem.Builder()
+            .setUri(sourceUri)
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(state.startMs)
+                    .setEndPositionMs(state.endMs)
+                    .build()
+            )
+            .build()
+        val fx = listOf(Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT)) + listOfNotNull(buildOverlayEffect(state))
+        val item = EditedMediaItem.Builder(baseClip).setEffects(Effects(emptyList(), fx)).build()
+        val comp = Composition.Builder(EditedMediaItemSequence.Builder(item).build()).build()
+
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        mainHandler.post {
+            val transformer = Transformer.Builder(context)
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        if (cont.isActive) cont.resumeWith(Result.success(outFile))
+                    }
+                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                        if (cont.isActive) cont.resumeWith(Result.failure(exportException))
+                    }
+                })
+                .build()
+            transformer.start(comp, outFile.absolutePath)
+        }
+    }
+
+    fun saveExistingFileToMovies(file: File): String {
+        val name = "DigiClip_${System.currentTimeMillis()}.mp4"
+        return saveToMoviesDigiClipsPro(file, name)
+    }
+
     fun exportToMovies(
         sourceUri: Uri,
         state: ClipEditorState,

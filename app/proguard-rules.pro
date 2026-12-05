@@ -1,0 +1,7 @@
+-keep class com.chaquo.python.** { *; }
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-keep class com.google.ai.edge.litertlm.** { *; }
+-keep class androidx.media3.** { *; }
+-dontwarn com.chaquo.python.**
+-dontwarn com.k2fsa.sherpa.onnx.**
+-dontwarn com.google.ai.edge.litertlm.**

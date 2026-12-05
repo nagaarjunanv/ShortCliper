@@ -1,0 +1,161 @@
+package com.digiclips.pro.ui
+
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import com.digiclips.pro.editor.GeneratedClipCandidate
+import java.io.File
+
+data class RenderedClipItem(
+    val candidate: GeneratedClipCandidate,
+    val renderedFilePath: String?
+)
+
+@Composable
+fun ResultsScreen(
+    clips: List<RenderedClipItem>,
+    onSaveToGallery: (RenderedClipItem) -> String,
+    onEditInStudio: (RenderedClipItem) -> Unit,
+    onBackHome: () -> Unit
+) {
+    val context = LocalContext.current
+    var selectedIdx by remember { mutableIntStateOf(0) }
+    var savedMsg by remember { mutableStateOf<String?>(null) }
+    val active = clips.getOrNull(selectedIdx) ?: return
+
+    val previewUri = remember(active) {
+        val f = active.renderedFilePath?.let { File(it) }
+        if (f != null && f.exists()) Uri.fromFile(f) else Uri.parse(active.candidate.editorState.sourceUriString)
+    }
+
+    val exoPlayer = remember(previewUri) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(previewUri))
+            repeatMode = Player.REPEAT_MODE_ONE
+            prepare()
+            playWhenReady = true
+        }
+    }
+    DisposableEffect(exoPlayer) {
+        onDispose { exoPlayer.release() }
+    }
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize().safeDrawingPadding(),
+        containerColor = Color(0xFFF8FAFC),
+        topBar = {
+            TopAppBar(
+                title = { Text("Your Viral Clips", fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = onBackHome) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Home")
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("${clips.size} Unique Clips Generated • Tap to switch clip", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                clips.forEachIndexed { idx, _ ->
+                    FilterChip(
+                        selected = selectedIdx == idx,
+                        onClick = {
+                            selectedIdx = idx
+                            savedMsg = null
+                        },
+                        label = { Text("Clip ${idx + 1}") },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // 9:16 Rendered Clip Player
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(280.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                AndroidView(
+                    factory = { ctx -> PlayerView(ctx).apply { player = exoPlayer } },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AssistChip(onClick = {}, label = { Text("${(active.candidate.editorState.endMs - active.candidate.editorState.startMs) / 1000}s Clip") })
+                AssistChip(onClick = {}, label = { Text("${active.candidate.viralScore} Viral Score") })
+            }
+
+            Text(active.candidate.editorState.hookText, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+            Card(
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("AI SUMMARY", style = MaterialTheme.typography.labelSmall, color = Color(0xFF4F46E5), fontWeight = FontWeight.Bold)
+                    Text(active.candidate.summary, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(4.dp))
+                    Text("WHY IT WILL GO VIRAL", style = MaterialTheme.typography.labelSmall, color = Color(0xFFD97706), fontWeight = FontWeight.Bold)
+                    Text(active.candidate.whyViral, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(4.dp))
+                    Text(active.candidate.hashtags, style = MaterialTheme.typography.labelSmall, color = Color(0xFF4F46E5))
+                }
+            }
+
+            if (savedMsg != null) {
+                Text(savedMsg!!, color = Color(0xFF059669), fontWeight = FontWeight.SemiBold)
+            }
+
+            Button(
+                onClick = { savedMsg = "Saved to ${onSaveToGallery(active)}" },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().height(50.dp)
+            ) {
+                Text("Save to Gallery", fontWeight = FontWeight.Bold)
+            }
+
+            OutlinedButton(
+                onClick = { onEditInStudio(active) },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().height(50.dp)
+            ) {
+                Text("Edit Clip in Studio", fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}

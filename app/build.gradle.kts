@@ -13,8 +13,8 @@ android {
         applicationId = "com.digiclips.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "3.0.0"
+        versionCode = 8
+        versionName = "8.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -30,9 +30,36 @@ android {
         }
     }
 
+    signingConfigs {
+        create("persistent") {
+            storeFile = file("digiclips.keystore")
+            storePassword = "digiclips123"
+            keyAlias = "digiclips"
+            keyPassword = "digiclips123"
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = false
+        }
+    }
+
     buildTypes {
-        release {
-            isMinifyEnabled = false
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("persistent")
+        }
+        getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            signingConfig = signingConfigs.getByName("persistent")
         }
     }
 
@@ -40,8 +67,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-
-
 
     buildFeatures {
         compose = true
@@ -66,16 +91,10 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-common:$media3Version")
 
-    // Sherpa-ONNX (Silero VAD + Whisper INT8)
     implementation(files("libs/sherpa-onnx-2.0.3.aar"))
-
-    // On-device LLM (LiteRT / MediaPipe GenAI)
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.1")
-
-    // Face tracking for smart 9:16 crop
     implementation("com.google.mlkit:face-detection:16.1.7")
 
-    // Jetpack Compose Material 3
     implementation(platform("androidx.compose:compose-bom:2024.10.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
