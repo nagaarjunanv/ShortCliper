@@ -1,6 +1,7 @@
 package com.digiclips.pro.video
 
 import android.content.Context
+import com.google.common.collect.ImmutableList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -123,7 +124,7 @@ class Media3Clipper(private val context: Context) {
                     }
                 }
             }
-            videoEffects += OverlayEffect(listOf(overlay))
+            videoEffects += OverlayEffect(ImmutableList.of(overlay))
         }
 
         val editedMediaItem = EditedMediaItem.Builder(clippedItem)
