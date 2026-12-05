@@ -23,6 +23,11 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Download Sherpa-ONNX 2.0.3 Android AAR
+        run: |
+          mkdir -p app/libs
+          curl -L -f -o app/libs/sherpa-onnx-2.0.3.aar https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:

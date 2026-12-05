@@ -1,7 +1,5 @@
 package com.digiclips.pro.editor
 
-import androidx.compose.ui.graphics.Color
-
 enum class CanvasLayoutMode(val label: String) {
     BLUR_BG("Blur BG"),
     BLACK_BG("Black BG"),
@@ -16,11 +14,11 @@ enum class ExportResolution(val label: String, val width: Int, val height: Int) 
     FHD_1080("1080p (Full HD)", 1080, 1920)
 }
 
-enum class CaptionLanguage(val label: String) {
-    TANGLISH("Tanglish (Roman Tamil)"),
-    TAMIL("Tamil (Native)"),
-    HINGLISH("Roman English (Hinglish)"),
-    ENGLISH("English (Clean)")
+enum class CaptionLanguage(val label: String, val whisperCode: String) {
+    TANGLISH("Tanglish (Roman Tamil)", "ta"),
+    TAMIL("Tamil (Native)", "ta"),
+    HINGLISH("Roman English (Hinglish)", "hi"),
+    ENGLISH("English (Clean)", "en")
 }
 
 enum class CaptionFont(val label: String, val assetFile: String) {
@@ -38,9 +36,10 @@ enum class CaptionAnimation(val label: String, val subtitle: String) {
 }
 
 data class ClipEditorState(
+    val sourceUriString: String = "",
     val clipTitle: String = "Viral Clip #1",
     val totalDurationMs: Long = 30_000L,
-    val startMs: Long = 2_000L,
+    val startMs: Long = 0L,
     val endMs: Long = 30_000L,
     val playbackSpeed: Float = 1.0f,
     val isVertical916: Boolean = true,

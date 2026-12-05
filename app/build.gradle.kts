@@ -13,8 +13,8 @@ android {
         applicationId = "com.digiclips.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 3
+        versionName = "3.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -58,8 +58,11 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-common:$media3Version")
 
+    // Sherpa-ONNX (Silero VAD + Whisper INT8)
+    implementation(files("libs/sherpa-onnx-2.0.3.aar"))
+
     // On-device LLM (LiteRT / MediaPipe GenAI)
-    implementation("com.google.mediapipe:tasks-genai:0.10.35")
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.1")
 
     // Face tracking for smart 9:16 crop
     implementation("com.google.mlkit:face-detection:16.1.7")

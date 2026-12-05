@@ -18,10 +18,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.digiclips.pro.editor.*
+import com.digiclips.pro.video.WordCue
 
 @Composable
 fun ClipStudioEditorScreen(
     initialState: ClipEditorState,
+    cues: List<WordCue>,
+    isExporting: Boolean,
+    isTranscribing: Boolean,
+    statusMessage: String,
+    onTranscribe: (ClipEditorState) -> Unit,
     onExport: (ClipEditorState) -> Unit,
     onBack: () -> Unit
 ) {
@@ -30,29 +36,42 @@ fun ClipStudioEditorScreen(
     val tabs = listOf("Trim & Speed", "Layout", "Hook Banner", "Captions", "Overlays", "Filters")
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Top Bar
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = onBack) { Text("Back") }
+            TextButton(onClick = onBack, enabled = !isExporting) { Text("Back") }
             Text("Clip Studio Editor", style = MaterialTheme.typography.titleMedium)
-            Button(onClick = { onExport(state) }) { Text("Save & Export") }
+            Button(
+                onClick = { onExport(state) },
+                enabled = !isExporting && state.sourceUriString.isNotBlank()
+            ) {
+                Text(if (isExporting) "Exporting..." else "Save & Export")
+            }
+        }
+
+        if (statusMessage.isNotBlank()) {
+            Text(
+                text = statusMessage,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            )
         }
 
         // 9:16 Live Preview Box
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(210.dp)
+                .height(200.dp)
                 .background(Color(0xFF0F172A)),
             contentAlignment = Alignment.Center
         ) {
             Box(
                 modifier = Modifier
-                    .width(118.dp)
-                    .height(200.dp)
+                    .width(114.dp)
+                    .height(190.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color(0xFF334155)),
                 contentAlignment = Alignment.Center
@@ -69,16 +88,16 @@ fun ClipStudioEditorScreen(
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
-                Text("Preview (${state.layoutMode.label})", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                Text("${cues.size} words", color = Color.White, style = MaterialTheme.typography.labelSmall)
                 if (state.captionsEnabled) {
                     Text(
-                        text = "SAMPLE WORD",
+                        text = cues.firstOrNull()?.word ?: "SAMPLE WORD",
                         color = Color(state.activeWordColorHex),
                         fontWeight = FontWeight.ExtraBold,
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(bottom = 24.dp)
+                            .padding(bottom = 22.dp)
                             .background(Color(state.captionBgColorHex), RoundedCornerShape(4.dp))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
@@ -86,7 +105,6 @@ fun ClipStudioEditorScreen(
             }
         }
 
-        // Quick Scrub Controls
         Row(
             modifier = Modifier.fillMaxWidth().background(Color(0xFF1E293B)).padding(8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -97,7 +115,7 @@ fun ClipStudioEditorScreen(
                     state = state.copy(startMs = (state.startMs - 500L).coerceAtLeast(0L))
                 }) { Text("-0.5s") }
                 FilledTonalButton(onClick = {
-                    state = state.copy(startMs = (state.startMs + 500L).coerceAtMost(state.endMs - 1000L))
+                    state = state.copy(startMs = (state.startMs + 500L).coerceAtMost((state.endMs - 1000L).coerceAtLeast(0L)))
                 }) { Text("+0.5s") }
             }
             Text(
@@ -107,7 +125,6 @@ fun ClipStudioEditorScreen(
             )
         }
 
-        // Scrollable Tab Row
         ScrollableTabRow(selectedTabIndex = selectedTab) {
             tabs.forEachIndexed { index, title ->
                 Tab(
@@ -118,7 +135,6 @@ fun ClipStudioEditorScreen(
             }
         }
 
-        // Tab Content
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -127,18 +143,18 @@ fun ClipStudioEditorScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             when (selectedTab) {
-                0 -> { // Trim & Speed
+                0 -> {
                     Text("Start Position: ${state.startMs / 1000f}s")
                     Slider(
                         value = state.startMs.toFloat(),
-                        onValueChange = { state = state.copy(startMs = it.toLong().coerceAtMost(state.endMs - 1000L)) },
-                        valueRange = 0f..state.totalDurationMs.toFloat()
+                        onValueChange = { state = state.copy(startMs = it.toLong().coerceAtMost((state.endMs - 1000L).coerceAtLeast(0L))) },
+                        valueRange = 0f..state.totalDurationMs.toFloat().coerceAtLeast(1000f)
                     )
                     Text("End Position: ${state.endMs / 1000f}s")
                     Slider(
                         value = state.endMs.toFloat(),
                         onValueChange = { state = state.copy(endMs = it.toLong().coerceAtLeast(state.startMs + 1000L)) },
-                        valueRange = 0f..state.totalDurationMs.toFloat()
+                        valueRange = 0f..state.totalDurationMs.toFloat().coerceAtLeast(1000f)
                     )
                     Text("Playback Tempo / Speed", style = MaterialTheme.typography.titleSmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -151,7 +167,7 @@ fun ClipStudioEditorScreen(
                         }
                     }
                 }
-                1 -> { // Layout
+                1 -> {
                     Text("9:16 Canvas Layout Mode", style = MaterialTheme.typography.titleSmall)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CanvasLayoutMode.entries.forEach { mode ->
@@ -173,7 +189,7 @@ fun ClipStudioEditorScreen(
                         }
                     }
                 }
-                2 -> { // Hook Banner
+                2 -> {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Enable Top Hook Banner")
                         Switch(checked = state.hookBannerEnabled, onCheckedChange = { state = state.copy(hookBannerEnabled = it) })
@@ -185,10 +201,17 @@ fun ClipStudioEditorScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-                3 -> { // Captions (Style, Color, Font, Animation)
+                3 -> {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Dynamic Video Subtitles")
                         Switch(checked = state.captionsEnabled, onCheckedChange = { state = state.copy(captionsEnabled = it) })
+                    }
+                    Button(
+                        onClick = { onTranscribe(state) },
+                        enabled = !isTranscribing && state.sourceUriString.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (isTranscribing) "Transcribing with Silero VAD + Whisper..." else "Auto-Transcribe Audio (Sherpa-ONNX)")
                     }
                     Text("Caption Language (Local AI)", style = MaterialTheme.typography.titleSmall)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -10,7 +10,12 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
-enum class ModelTier { LOW_RAM, BALANCED, HIGH_ACCURACY }
+enum class ModelTier { SPEECH, LOW_RAM, BALANCED, HIGH_ACCURACY }
+
+data class ModelFileSpec(
+    val fileName: String,
+    val downloadUrl: String
+)
 
 data class LocalAiModel(
     val id: String,
@@ -19,60 +24,99 @@ data class LocalAiModel(
     val sizeLabel: String,
     val minRamGb: Int,
     val tier: ModelTier,
-    val fileName: String,
-    val downloadUrl: String,
+    val files: List<ModelFileSpec>,
     val isRecommended: Boolean = false
 )
 
 object ModelCatalog {
     val models = listOf(
         LocalAiModel(
-            id = "smollm_135m",
-            name = "SmolLM 135M Lite",
-            subtitle = "Ultra-light Apache 2.0 model for 2GB-4GB RAM phones. Fast hooks & captions.",
-            sizeLabel = "~159 MB",
+            id = "silero_vad",
+            name = "Silero VAD (Speech Detector)",
+            subtitle = "Skips silence before Whisper runs. Required for fast offline captions.",
+            sizeLabel = "~2 MB",
             minRamGb = 2,
-            tier = ModelTier.LOW_RAM,
-            fileName = "smollm-135m-instruct.task",
-            downloadUrl = "https://huggingface.co/litert-community/SmolLM-135M-Instruct/resolve/main/smollm-135m-instruct.task"
-        ),
-        LocalAiModel(
-            id = "qwen25_05b",
-            name = "Qwen 2.5 0.5B Fast",
-            subtitle = "Balanced 4K-context model for 4GB-6GB RAM phones. Good speed & multilingual hooks.",
-            sizeLabel = "~520 MB",
-            minRamGb = 4,
-            tier = ModelTier.BALANCED,
-            fileName = "qwen2.5-0.5b-instruct.task",
-            downloadUrl = "https://huggingface.co/litert-community/Qwen2.5-0.5B-Instruct/resolve/main/qwen2.5-0.5b-instruct.task"
-        ),
-        LocalAiModel(
-            id = "qwen25_15b",
-            name = "Qwen 2.5 1.5B Pro (AI Viral Brain)",
-            subtitle = "4K-context model. Best accuracy & speed for viral moments, Tanglish/Hinglish & English.",
-            sizeLabel = "~1.49 GB",
-            minRamGb = 6,
-            tier = ModelTier.HIGH_ACCURACY,
-            fileName = "qwen2.5-1.5b-instruct.task",
-            downloadUrl = "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/qwen2.5-1.5b-instruct.task",
+            tier = ModelTier.SPEECH,
+            files = listOf(
+                ModelFileSpec(
+                    "silero_vad.onnx",
+                    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+                )
+            ),
             isRecommended = true
         ),
         LocalAiModel(
-            id = "deepseek_r1_qwen_15b",
-            name = "DeepSeek-R1-Distill-Qwen 1.5B",
-            subtitle = "Reasoning model for deeper viral highlight discovery & punchline detection.",
-            sizeLabel = "~1.55 GB",
+            id = "whisper_tiny_int8",
+            name = "Whisper Tiny INT8 (Offline Captions)",
+            subtitle = "Multilingual speech-to-text (English, Tamil, Hindi) via Sherpa-ONNX.",
+            sizeLabel = "~99 MB",
+            minRamGb = 2,
+            tier = ModelTier.SPEECH,
+            files = listOf(
+                ModelFileSpec(
+                    "tiny-encoder.int8.onnx",
+                    "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-encoder.int8.onnx"
+                ),
+                ModelFileSpec(
+                    "tiny-decoder.int8.onnx",
+                    "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-decoder.int8.onnx"
+                ),
+                ModelFileSpec(
+                    "tiny-tokens.txt",
+                    "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-tokens.txt"
+                )
+            ),
+            isRecommended = true
+        ),
+        LocalAiModel(
+            id = "qwen3_06b",
+            name = "Qwen 3 0.6B (Fast Lite)",
+            subtitle = "Ultra-fast 4K-context Qwen 3 model for 4GB-6GB RAM phones.",
+            sizeLabel = "~328 MB",
+            minRamGb = 4,
+            tier = ModelTier.LOW_RAM,
+            files = listOf(
+                ModelFileSpec(
+                    "Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
+                    "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm"
+                )
+            )
+        ),
+        LocalAiModel(
+            id = "qwen3_17b",
+            name = "Qwen 3 1.7B Pro (AI Viral Brain)",
+            subtitle = "Sweet-spot 4K-context Qwen 3 model. Best accuracy & speed for 6GB+ RAM phones.",
+            sizeLabel = "~1.1 GB",
             minRamGb = 6,
+            tier = ModelTier.BALANCED,
+            files = listOf(
+                ModelFileSpec(
+                    "Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm",
+                    "https://huggingface.co/litert-community/Qwen3-1.7B/resolve/main/Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm"
+                )
+            ),
+            isRecommended = true
+        ),
+        LocalAiModel(
+            id = "qwen3_4b",
+            name = "Qwen 3 4B (Max Accuracy)",
+            subtitle = "Flagship 8GB+ RAM Qwen 3 model for strongest hook & punchline reasoning.",
+            sizeLabel = "~2.3 GB",
+            minRamGb = 8,
             tier = ModelTier.HIGH_ACCURACY,
-            fileName = "deepseek-r1-distill-qwen-1.5b.task",
-            downloadUrl = "https://huggingface.co/litert-community/DeepSeek-R1-Distill-Qwen-1.5B/resolve/main/deepseek-r1-distill-qwen-1.5b.task"
+            files = listOf(
+                ModelFileSpec(
+                    "Qwen3-4B_dynamic_wi4b32_afp32_gpu_composites.litertlm",
+                    "https://huggingface.co/litert-community/Qwen3-4B/resolve/main/Qwen3-4B_dynamic_wi4b32_afp32_gpu_composites.litertlm"
+                )
+            )
         )
     )
 }
 
 class ModelStorageManager(private val context: Context) {
     private val prefs = context.getSharedPreferences("digiclips_models", Context.MODE_PRIVATE)
-    private val modelsDir = File(context.filesDir, "local_models").apply { mkdirs() }
+    val modelsDir = File(context.filesDir, "local_models").apply { mkdirs() }
 
     fun getDeviceRamGb(): Int {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
@@ -81,8 +125,11 @@ class ModelStorageManager(private val context: Context) {
         return (info.totalMem / (1024L * 1024L * 1024L)).toInt().coerceAtLeast(2)
     }
 
-    fun getModelFile(model: LocalAiModel): File = File(modelsDir, model.fileName)
-    fun isDownloaded(model: LocalAiModel): Boolean = getModelFile(model).let { it.exists() && it.length() > 10_000_000L }
+    fun isDownloaded(model: LocalAiModel): Boolean = model.files.all { spec ->
+        val f = File(modelsDir, spec.fileName)
+        f.exists() && f.length() > 100_000L
+    }
+
     fun getActiveModelId(): String? = prefs.getString("active_model_id", null)
     fun setActiveModel(modelId: String) = prefs.edit().putString("active_model_id", modelId).apply()
 
@@ -90,40 +137,74 @@ class ModelStorageManager(private val context: Context) {
         if (getActiveModelId() == model.id) {
             prefs.edit().remove("active_model_id").apply()
         }
-        return getModelFile(model).delete()
+        return model.files.all { spec ->
+            val f = File(modelsDir, spec.fileName)
+            !f.exists() || f.delete()
+        }
+    }
+
+    private fun openFollowingRedirects(urlStr: String): HttpURLConnection {
+        var current = urlStr
+        repeat(10) {
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 25_000
+                readTimeout = 45_000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "DigiClipsPro/3.0 (Android)")
+            }
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val loc = conn.getHeaderField("Location") ?: error("Redirect without Location header (HTTP $code)")
+                conn.disconnect()
+                current = URL(URL(current), loc).toString()
+            } else if (code in 200..299) {
+                return conn
+            } else {
+                conn.disconnect()
+                error("HTTP $code downloading $current")
+            }
+        }
+        error("Too many redirects for $urlStr")
     }
 
     fun downloadModel(model: LocalAiModel): Flow<Int> = flow {
-        val target = getModelFile(model)
-        val tmp = File(modelsDir, "${model.fileName}.part")
-        val conn = (URL(model.downloadUrl).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 20_000
-            readTimeout = 30_000
-            instanceFollowRedirects = true
-        }
-        val total = conn.contentLengthLong
-        conn.inputStream.use { input ->
-            tmp.outputStream().use { output ->
-                val buf = ByteArray(64 * 1024)
-                var downloaded = 0L
-                var lastPct = -1
-                while (true) {
-                    val read = input.read(buf)
-                    if (read == -1) break
-                    output.write(buf, 0, read)
-                    downloaded += read
-                    if (total > 0) {
-                        val pct = ((downloaded * 100) / total).toInt()
-                        if (pct != lastPct) {
-                            lastPct = pct
-                            emit(pct)
+        val totalFiles = model.files.size.coerceAtLeast(1)
+        model.files.forEachIndexed { idx, spec ->
+            val target = File(modelsDir, spec.fileName)
+            val tmp = File(modelsDir, "${spec.fileName}.part")
+            val conn = openFollowingRedirects(spec.downloadUrl)
+            try {
+                val fileBytes = conn.contentLengthLong
+                conn.inputStream.use { input ->
+                    tmp.outputStream().use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        var downloaded = 0L
+                        var lastPct = -1
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read == -1) break
+                            output.write(buf, 0, read)
+                            downloaded += read
+                            if (fileBytes > 0) {
+                                val filePct = (downloaded * 100.0) / fileBytes
+                                val overall = (((idx * 100.0) + filePct) / totalFiles).toInt().coerceIn(0, 99)
+                                if (overall != lastPct) {
+                                    lastPct = overall
+                                    emit(overall)
+                                }
+                            }
                         }
                     }
                 }
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) error("Failed to save ${spec.fileName}")
+            } finally {
+                conn.disconnect()
             }
         }
-        tmp.renameTo(target)
-        setActiveModel(model.id)
+        if (model.tier != ModelTier.SPEECH) {
+            setActiveModel(model.id)
+        }
         emit(100)
     }.flowOn(Dispatchers.IO)
 }

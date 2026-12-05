@@ -7,7 +7,7 @@ def analyze_youtube_url(url: str, target_clip_sec: int = 30) -> str:
         "no_warnings": True,
         "force_ipv4": True,
         "socket_timeout": 15,
-        "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best",
+        "format": "best[height<=1080][ext=mp4]/best[ext=mp4]/best",
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=False)

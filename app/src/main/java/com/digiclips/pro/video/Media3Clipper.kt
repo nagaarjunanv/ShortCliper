@@ -1,12 +1,17 @@
 package com.digiclips.pro.video
 
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -26,20 +31,23 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import com.digiclips.pro.editor.CanvasLayoutMode
 import com.digiclips.pro.editor.ClipEditorState
+import java.io.File
 
 data class WordCue(val word: String, val startUs: Long, val endUs: Long)
 
 @UnstableApi
 class Media3Clipper(private val context: Context) {
 
-    fun exportWithEditorState(
+    fun exportToMovies(
         sourceUri: Uri,
-        outputPath: String,
         state: ClipEditorState,
         cues: List<WordCue>,
         onComplete: (String) -> Unit,
         onError: (String) -> Unit
     ) {
+        val fileName = "DigiClip_${System.currentTimeMillis()}.mp4"
+        val tempFile = File(context.cacheDir, fileName)
+
         val clippedItem = MediaItem.Builder()
             .setUri(sourceUri)
             .setClippingConfiguration(
@@ -53,13 +61,11 @@ class Media3Clipper(private val context: Context) {
         val videoEffects = mutableListOf<Effect>()
         val audioProcessors = mutableListOf<AudioProcessor>()
 
-        // 1. Speed / Tempo
         if (state.playbackSpeed != 1.0f) {
             videoEffects += SpeedChangeEffect(state.playbackSpeed)
             audioProcessors += SonicAudioProcessor().apply { setSpeed(state.playbackSpeed) }
         }
 
-        // 2. Aspect ratio & Resolution
         val layoutConst = when (state.layoutMode) {
             CanvasLayoutMode.FULL_CROP, CanvasLayoutMode.FACE_TRACK -> Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
             else -> Presentation.LAYOUT_SCALE_TO_FIT
@@ -74,7 +80,6 @@ class Media3Clipper(private val context: Context) {
             videoEffects += Presentation.createForWidthAndHeight(1920, 1080, Presentation.LAYOUT_SCALE_TO_FIT)
         }
 
-        // 3. Hook Banner + Word-by-Word Karaoke Captions via GPU CanvasOverlay
         if (state.hookBannerEnabled || state.captionsEnabled) {
             val overlay: TextureOverlay = object : CanvasOverlay(/* useInputFrameSize= */ true) {
                 private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -88,11 +93,10 @@ class Media3Clipper(private val context: Context) {
                 }
 
                 override fun onDraw(canvas: Canvas, presentationTimeUs: Long) {
-                    canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+                    canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
                     val w = canvas.width.toFloat()
                     val h = canvas.height.toFloat()
 
-                    // Top Hook Banner (face-safe zone)
                     if (state.hookBannerEnabled && state.hookText.isNotBlank()) {
                         textPaint.textSize = w * 0.048f
                         textPaint.color = state.hookTextColorHex.toInt()
@@ -107,7 +111,6 @@ class Media3Clipper(private val context: Context) {
                         canvas.drawText(state.hookText, cx, cy, textPaint)
                     }
 
-                    // Lower-Third Dynamic Captions
                     if (state.captionsEnabled && cues.isNotEmpty()) {
                         val activeCue = cues.firstOrNull { presentationTimeUs in it.startUs..it.endUs }
                         if (activeCue != null) {
@@ -135,13 +138,42 @@ class Media3Clipper(private val context: Context) {
             .setVideoMimeType(MimeTypes.VIDEO_H264)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .addListener(object : Transformer.Listener {
-                override fun onCompleted(composition: Composition, exportResult: ExportResult) = onComplete(outputPath)
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    val savedLabel = saveToMoviesDigiClipsPro(tempFile, fileName)
+                    tempFile.delete()
+                    onComplete(savedLabel)
+                }
+
                 override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                    tempFile.delete()
                     onError(exportException.localizedMessage ?: "Export failed")
                 }
             })
             .build()
 
-        transformer.start(editedMediaItem, outputPath)
+        transformer.start(editedMediaItem, tempFile.absolutePath)
+    }
+
+    private fun saveToMoviesDigiClipsPro(srcFile: File, displayName: String): String {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/DigiClipsPro")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+            ?: return srcFile.absolutePath
+        resolver.openOutputStream(uri)?.use { out ->
+            srcFile.inputStream().use { inp -> inp.copyTo(out) }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.clear()
+            values.put(MediaStore.Video.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        }
+        return "Movies/DigiClipsPro/$displayName"
     }
 }

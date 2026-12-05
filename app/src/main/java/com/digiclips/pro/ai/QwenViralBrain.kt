@@ -1,22 +1,25 @@
 package com.digiclips.pro.ai
 
-import android.content.Context
-import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.google.ai.edge.litertlm.Engine
+import com.google.ai.edge.litertlm.EngineConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-class QwenViralBrain(private val context: Context) {
-    private var llm: LlmInference? = null
+class QwenViralBrain {
+    private var engine: Engine? = null
 
-    fun init(modelPath: String) {
-        llm?.close()
-        val options = LlmInference.LlmInferenceOptions.builder()
-            .setModelPath(modelPath)
-            .setMaxTokens(512)
-            .build()
-        llm = LlmInference.createFromOptions(context, options)
+    suspend fun init(modelPath: String) = withContext(Dispatchers.IO) {
+        engine?.close()
+        val newEngine = Engine(EngineConfig(modelPath = modelPath))
+        newEngine.initialize()
+        engine = newEngine
     }
 
-    fun scoreCandidateTranscript(transcriptWindow: String, languageHint: String = "Tanglish/English"): String {
-        val engine = llm ?: error("No active local AI model loaded")
+    suspend fun scoreCandidateTranscript(
+        transcriptWindow: String,
+        languageHint: String = "Tanglish/English"
+    ): String = withContext(Dispatchers.IO) {
+        val activeEngine = engine ?: error("No active Qwen 3 model loaded")
         val prompt = """
             You are a viral short-form video editor.
             Analyze this $languageHint transcript window and return ONLY valid JSON:
@@ -25,11 +28,17 @@ class QwenViralBrain(private val context: Context) {
             Transcript:
             $transcriptWindow
         """.trimIndent()
-        return engine.generateResponse(prompt)
+        val sb = StringBuilder()
+        activeEngine.createConversation().use { conv ->
+            conv.sendMessageAsync(prompt).collect { chunk ->
+                sb.append(chunk.toString())
+            }
+        }
+        sb.toString()
     }
 
     fun close() {
-        llm?.close()
-        llm = null
+        runCatching { engine?.close() }
+        engine = null
     }
 }
