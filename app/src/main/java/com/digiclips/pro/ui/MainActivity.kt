@@ -115,10 +115,7 @@ class MainActivity : ComponentActivity() {
                     if (llm == null || !storage.isDownloaded(llm)) missing += "• A Qwen 3 model (0.6B, 1.7B, or 4B)"
 
                     if (missing.isNotEmpty()) {
-                        showMissingModelsDialog = "Please download & activate these required models before clipping:
-
-" + missing.joinToString("
-")
+                        showMissingModelsDialog = "Please download & activate these required models before clipping:\n\n" + missing.joinToString("\n")
                         return false
                     }
                     return true
