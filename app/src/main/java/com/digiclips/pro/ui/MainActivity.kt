@@ -251,8 +251,6 @@ class MainActivity : ComponentActivity() {
                             editorStatus = ""
                             screen = Screen.EDITOR
                         },
-                        isDarkStudio = isDarkStudio,
-                        onToggleTheme = { isDarkStudio = !isDarkStudio },
                         onOpenHistory = {
                             historyRuns = historyRepo.loadAll()
                             screen = Screen.HISTORY
