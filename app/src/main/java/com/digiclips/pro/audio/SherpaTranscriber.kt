@@ -26,10 +26,10 @@ class SherpaTranscriber(
             sileroVadModelConfig = SileroVadModelConfig(
                 model = vadModelPath,
                 threshold = 0.35f,
-                minSilenceDuration = 0.25f,
+                minSilenceDuration = 0.18f,
                 minSpeechDuration = 0.20f,
                 windowSize = 512,
-                maxSpeechDuration = 12.0f
+                maxSpeechDuration = 3.5f
             ),
             sampleRate = 16000,
             numThreads = 2,
@@ -83,7 +83,7 @@ class SherpaTranscriber(
             while (pos < samples16k.size) {
                 val end = minOf(samples16k.size, pos + chunkSamples)
                 if (end - pos > 8000) {
-                    cues += decodeSegmentToWords(recognizer, samples16k.copyOfRange(pos, end), pos.toLong())
+                    cues += decodeSegmentToWords(recognizer, samples16k.copyOfRange(pos, end), pos)
                 }
                 pos = end
             }
@@ -97,7 +97,7 @@ class SherpaTranscriber(
     private fun decodeSegmentToWords(
         recognizer: OfflineRecognizer,
         segSamples: FloatArray,
-        startSampleIdx: Long
+        startSampleIdx: Int
     ): List<WordCue> {
         if (segSamples.isEmpty()) return emptyList()
         val stream = recognizer.createStream()

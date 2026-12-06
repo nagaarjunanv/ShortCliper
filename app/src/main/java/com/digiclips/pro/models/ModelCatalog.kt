@@ -69,9 +69,31 @@ object ModelCatalog {
             isRecommended = true
         ),
         LocalAiModel(
+            id = "whisper_base_int8",
+            name = "Whisper Base INT8 (Higher Accuracy)",
+            subtitle = "Much better accuracy for Indian accents, English, Tamil & Hindi than Tiny.",
+            sizeLabel = "~161 MB",
+            minRamGb = 3,
+            tier = ModelTier.SPEECH,
+            files = listOf(
+                ModelFileSpec(
+                    "base-encoder.int8.onnx",
+                    "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/main/base-encoder.int8.onnx"
+                ),
+                ModelFileSpec(
+                    "base-decoder.int8.onnx",
+                    "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/main/base-decoder.int8.onnx"
+                ),
+                ModelFileSpec(
+                    "base-tokens.txt",
+                    "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/main/base-tokens.txt"
+                )
+            )
+        ),
+        LocalAiModel(
             id = "qwen3_06b",
             name = "Qwen 3 0.6B (Fast Lite)",
-            subtitle = "Ultra-fast 4K-context Qwen 3 model for 4GB-6GB RAM phones.",
+            subtitle = "Fastest 5-10s CPU viral scoring! Recommended if 1.7B times out.",
             sizeLabel = "~328 MB",
             minRamGb = 4,
             tier = ModelTier.LOW_RAM,

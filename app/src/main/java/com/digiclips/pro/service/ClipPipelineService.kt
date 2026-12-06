@@ -161,12 +161,24 @@ class ClipPipelineService : Service() {
         var allCues: List<WordCue> = emptyList()
         val step2Res = withContext(Dispatchers.IO) {
             runCatching {
-                val transcriber = SherpaTranscriber(
-                    vadModelPath = File(dir, "silero_vad.onnx").absolutePath,
-                    whisperEncoderPath = File(dir, "tiny-encoder.int8.onnx").absolutePath,
-                    whisperDecoderPath = File(dir, "tiny-decoder.int8.onnx").absolutePath,
-                    whisperTokensPath = File(dir, "tiny-tokens.txt").absolutePath
-                )
+                val useBase = File(dir, "base-encoder.int8.onnx").exists() &&
+                    File(dir, "base-decoder.int8.onnx").exists() &&
+                    File(dir, "base-tokens.txt").exists()
+                val transcriber = if (useBase) {
+                    SherpaTranscriber(
+                        vadModelPath = File(dir, "silero_vad.onnx").absolutePath,
+                        whisperEncoderPath = File(dir, "base-encoder.int8.onnx").absolutePath,
+                        whisperDecoderPath = File(dir, "base-decoder.int8.onnx").absolutePath,
+                        whisperTokensPath = File(dir, "base-tokens.txt").absolutePath
+                    )
+                } else {
+                    SherpaTranscriber(
+                        vadModelPath = File(dir, "silero_vad.onnx").absolutePath,
+                        whisperEncoderPath = File(dir, "tiny-encoder.int8.onnx").absolutePath,
+                        whisperDecoderPath = File(dir, "tiny-decoder.int8.onnx").absolutePath,
+                        whisperTokensPath = File(dir, "tiny-tokens.txt").absolutePath
+                    )
+                }
                 transcriber.transcribeToWordCues(pcmSamples, cfg.captionLanguage.whisperCode)
             }
         }
@@ -194,7 +206,7 @@ class ClipPipelineService : Service() {
                 val chunkLines = StringBuilder()
                 if (allCues.isNotEmpty()) {
                     val byTenSec = allCues.groupBy { (it.startUs / 10_000_000L) * 10L }
-                    byTenSec.entries.sortedBy { it.key }.take(18).forEach { (sec, words) ->
+                    byTenSec.entries.sortedBy { it.key }.take(8).forEach { (sec, words) ->
                         chunkLines.append("[${sec}s-${sec + 10}s] ${words.joinToString(" ") { it.word }}\n")
                     }
                 } else {
@@ -208,7 +220,7 @@ class ClipPipelineService : Service() {
                     targetClipSec = cfg.clipDurationSec,
                     languageHint = cfg.captionLanguage.label
                 )
-                brain.close()
+                brain.closeSafely()
 
                 val arrStart = rawReply.indexOf("[")
                 val arrEnd = rawReply.lastIndexOf("]")
@@ -254,7 +266,7 @@ class ClipPipelineService : Service() {
                 }
             }
         }
-        brain.close()
+        brain.closeSafely()
 
         if (step3Res.isSuccess && candidates.isNotEmpty()) {
             stageLogs += StageStatusLog("3. AI Viral Brain", true, "Qwen 3 selected ${candidates.size} distinct clip(s)")

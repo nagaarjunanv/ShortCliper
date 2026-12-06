@@ -127,13 +127,14 @@ class MainActivity : ComponentActivity() {
 
                 fun verifyRequiredModels(): Boolean {
                     val vad = ModelCatalog.models.first { it.id == "silero_vad" }
-                    val whisper = ModelCatalog.models.first { it.id == "whisper_tiny_int8" }
+                    val whisperTiny = ModelCatalog.models.first { it.id == "whisper_tiny_int8" }
+                    val whisperBase = ModelCatalog.models.first { it.id == "whisper_base_int8" }
                     val activeId = storage.getActiveModelId()
                     val llm = ModelCatalog.models.firstOrNull { it.id == activeId && it.tier != ModelTier.SPEECH }
 
                     val missing = mutableListOf<String>()
                     if (!storage.isDownloaded(vad)) missing += "• Silero VAD (~2 MB)"
-                    if (!storage.isDownloaded(whisper)) missing += "• Whisper Tiny INT8 (~99 MB)"
+                    if (!storage.isDownloaded(whisperTiny) && !storage.isDownloaded(whisperBase)) missing += "• Whisper Tiny (~99 MB) or Base (~161 MB)"
                     if (llm == null || !storage.isDownloaded(llm)) missing += "• A Qwen 3 model (0.6B, 1.7B, or 4B)"
 
                     if (missing.isNotEmpty()) {
