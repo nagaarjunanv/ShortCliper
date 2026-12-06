@@ -25,11 +25,11 @@ class SherpaTranscriber(
         val vadConfig = VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(
                 model = vadModelPath,
-                threshold = 0.5f,
+                threshold = 0.35f,
                 minSilenceDuration = 0.25f,
-                minSpeechDuration = 0.25f,
+                minSpeechDuration = 0.20f,
                 windowSize = 512,
-                maxSpeechDuration = 10.0f
+                maxSpeechDuration = 12.0f
             ),
             sampleRate = 16000,
             numThreads = 2,
@@ -38,13 +38,12 @@ class SherpaTranscriber(
         )
         val vad = Vad(assetManager = null, config = vadConfig)
 
+        val whisperLang = if (language.isBlank() || language == "ta" || language == "hi") "en" else language
         val whisperConfig = OfflineWhisperModelConfig(
             encoder = whisperEncoderPath,
             decoder = whisperDecoderPath,
-            language = language,
-            task = "transcribe",
-            enableTokenTimestamps = true,
-            enableSegmentTimestamps = true
+            language = whisperLang,
+            task = "transcribe"
         )
         val modelConfig = OfflineModelConfig(
             whisper = whisperConfig,
@@ -67,27 +66,27 @@ class SherpaTranscriber(
             while (!vad.empty()) {
                 val seg = vad.front()
                 vad.pop()
-                val segStartUs = (seg.start * 1_000_000L) / 16000L
-                val stream = recognizer.createStream()
-                stream.acceptWaveform(seg.samples, 16000)
-                recognizer.decode(stream)
-                val res = recognizer.getResult(stream)
-                stream.release()
-
-                cues += groupTokensIntoCompleteWords(res.tokens, res.timestamps, segStartUs)
+                cues += decodeSegmentToWords(recognizer, seg.samples, seg.start)
             }
         }
         vad.flush()
         while (!vad.empty()) {
             val seg = vad.front()
             vad.pop()
-            val segStartUs = (seg.start * 1_000_000L) / 16000L
-            val stream = recognizer.createStream()
-            stream.acceptWaveform(seg.samples, 16000)
-            recognizer.decode(stream)
-            val res = recognizer.getResult(stream)
-            stream.release()
-            cues += groupTokensIntoCompleteWords(res.tokens, res.timestamps, segStartUs)
+            cues += decodeSegmentToWords(recognizer, seg.samples, seg.start)
+        }
+
+        // Fallback: if VAD threshold filtered everything (e.g. noisy/music clip), decode 15s chunks directly
+        if (cues.isEmpty()) {
+            val chunkSamples = 16000 * 15
+            var pos = 0
+            while (pos < samples16k.size) {
+                val end = minOf(samples16k.size, pos + chunkSamples)
+                if (end - pos > 8000) {
+                    cues += decodeSegmentToWords(recognizer, samples16k.copyOfRange(pos, end), pos)
+                }
+                pos = end
+            }
         }
 
         vad.release()
@@ -95,36 +94,32 @@ class SherpaTranscriber(
         return cues
     }
 
-    /**
-     * Merges subword BPE tokens into complete words so captions never highlight partial syllables.
-     */
-    private fun groupTokensIntoCompleteWords(
-        tokens: Array<String>,
-        timestamps: FloatArray,
-        segmentOffsetUs: Long
+    private fun decodeSegmentToWords(
+        recognizer: OfflineRecognizer,
+        segSamples: FloatArray,
+        startSampleIdx: Int
     ): List<WordCue> {
-        if (tokens.isEmpty() || timestamps.isEmpty()) return emptyList()
-        val words = mutableListOf<WordCue>()
-        val current = StringBuilder()
-        var wordStartUs = segmentOffsetUs
+        if (segSamples.isEmpty()) return emptyList()
+        val stream = recognizer.createStream()
+        stream.acceptWaveform(segSamples, 16000)
+        recognizer.decode(stream)
+        val res = recognizer.getResult(stream)
+        stream.release()
 
-        for (i in tokens.indices) {
-            val tok = tokens[i]
-            val tsUs = segmentOffsetUs + (timestamps.getOrElse(i) { 0f } * 1_000_000f).toLong()
-            val startsNewWord = tok.startsWith(" ") || current.isEmpty()
-            if (startsNewWord && current.isNotEmpty()) {
-                words += WordCue(current.toString().trim(), wordStartUs, tsUs.coerceAtLeast(wordStartUs + 120_000L))
-                current.clear()
-                wordStartUs = tsUs
-            } else if (current.isEmpty()) {
-                wordStartUs = tsUs
-            }
-            current.append(tok)
+        val text = res.text.trim()
+        if (text.isBlank()) return emptyList()
+
+        val words = text.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.isEmpty()) return emptyList()
+
+        val segStartUs = (startSampleIdx.toLong() * 1_000_000L) / 16000L
+        val segDurUs = ((segSamples.size.toLong() * 1_000_000L) / 16000L).coerceAtLeast(300_000L)
+        val perWordUs = (segDurUs / words.size).coerceAtLeast(120_000L)
+
+        return words.mapIndexed { idx, w ->
+            val st = segStartUs + idx * perWordUs
+            val en = (st + perWordUs).coerceAtMost(segStartUs + segDurUs + 200_000L)
+            WordCue(w, st, en)
         }
-        if (current.isNotBlank()) {
-            val lastUs = segmentOffsetUs + ((timestamps.lastOrNull() ?: 0f) * 1_000_000f).toLong() + 300_000L
-            words += WordCue(current.toString().trim(), wordStartUs, lastUs.coerceAtLeast(wordStartUs + 150_000L))
-        }
-        return words
     }
 }
