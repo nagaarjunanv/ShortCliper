@@ -91,6 +91,28 @@ object ModelCatalog {
             )
         ),
         LocalAiModel(
+            id = "whisper_small_int8",
+            name = "Whisper Small INT8 (Best Tamil & English)",
+            subtitle = "Highest offline accuracy for Tamil, Tanglish, Hinglish & English (MIT License).",
+            sizeLabel = "~375 MB",
+            minRamGb = 4,
+            tier = ModelTier.SPEECH,
+            files = listOf(
+                ModelFileSpec(
+                    "small-encoder.int8.onnx",
+                    "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/main/small-encoder.int8.onnx"
+                ),
+                ModelFileSpec(
+                    "small-decoder.int8.onnx",
+                    "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/main/small-decoder.int8.onnx"
+                ),
+                ModelFileSpec(
+                    "small-tokens.txt",
+                    "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/main/small-tokens.txt"
+                )
+            )
+        ),
+        LocalAiModel(
             id = "qwen3_06b",
             name = "Qwen 3 0.6B (Fast Lite)",
             subtitle = "Fastest 5-10s CPU viral scoring! Recommended if 1.7B times out.",

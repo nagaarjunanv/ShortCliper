@@ -161,25 +161,33 @@ class ClipPipelineService : Service() {
         var allCues: List<WordCue> = emptyList()
         val step2Res = withContext(Dispatchers.IO) {
             runCatching {
+                val useSmall = File(dir, "small-encoder.int8.onnx").exists() &&
+                    File(dir, "small-decoder.int8.onnx").exists() &&
+                    File(dir, "small-tokens.txt").exists()
                 val useBase = File(dir, "base-encoder.int8.onnx").exists() &&
                     File(dir, "base-decoder.int8.onnx").exists() &&
                     File(dir, "base-tokens.txt").exists()
-                val transcriber = if (useBase) {
-                    SherpaTranscriber(
+                val transcriber = when {
+                    useSmall -> SherpaTranscriber(
+                        vadModelPath = File(dir, "silero_vad.onnx").absolutePath,
+                        whisperEncoderPath = File(dir, "small-encoder.int8.onnx").absolutePath,
+                        whisperDecoderPath = File(dir, "small-decoder.int8.onnx").absolutePath,
+                        whisperTokensPath = File(dir, "small-tokens.txt").absolutePath
+                    )
+                    useBase -> SherpaTranscriber(
                         vadModelPath = File(dir, "silero_vad.onnx").absolutePath,
                         whisperEncoderPath = File(dir, "base-encoder.int8.onnx").absolutePath,
                         whisperDecoderPath = File(dir, "base-decoder.int8.onnx").absolutePath,
                         whisperTokensPath = File(dir, "base-tokens.txt").absolutePath
                     )
-                } else {
-                    SherpaTranscriber(
+                    else -> SherpaTranscriber(
                         vadModelPath = File(dir, "silero_vad.onnx").absolutePath,
                         whisperEncoderPath = File(dir, "tiny-encoder.int8.onnx").absolutePath,
                         whisperDecoderPath = File(dir, "tiny-decoder.int8.onnx").absolutePath,
                         whisperTokensPath = File(dir, "tiny-tokens.txt").absolutePath
                     )
                 }
-                transcriber.transcribeToWordCues(pcmSamples, cfg.captionLanguage.whisperCode)
+                transcriber.transcribeToWordCues(pcmSamples, if (cfg.captionLanguage == CaptionLanguage.TAMIL) "ta" else "en")
             }
         }
         // Free PCM buffer immediately to prevent OOM before loading Qwen 3!

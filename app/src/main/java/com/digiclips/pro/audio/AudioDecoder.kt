@@ -5,12 +5,14 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.min
 
 object AudioDecoder {
     /**
-     * Decodes [startMs, endMs] of a video/audio Uri into 16 kHz mono FloatArray PCM for Silero VAD & Whisper.
+     * Decodes [startMs, endMs] of a video/audio Uri into 16 kHz mono FloatArray PCM
+     * using zero-boxing primitive streaming (uses ~32 KB/sec instead of 1 MB/sec ArrayList<Float>).
      */
     fun decodeTo16kMonoFloat(
         context: Context,
@@ -43,14 +45,19 @@ object AudioDecoder {
         }
 
         val mime = format.getString(MediaFormat.KEY_MIME)!!
-        val srcSampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-        val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        val srcSampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+        val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+        val resampleStep = srcSampleRate.toDouble() / 16000.0
+        var resamplePos = 0.0
+        var frameIdx = 0L
 
         val codec = MediaCodec.createDecoderByType(mime)
         codec.configure(format, null, null, 0)
         codec.start()
 
-        val rawSamples = ArrayList<Float>(16000 * 30)
+        // Store 16 kHz mono 16-bit PCM shorts in primitive ByteArrayOutputStream (zero boxing!)
+        val pcm16kBytes = ByteArrayOutputStream(16000 * 2 * 30)
+        val shortBytes = ByteArray(2)
         val bufferInfo = MediaCodec.BufferInfo()
         var sawInputEOS = false
         var sawOutputEOS = false
@@ -76,17 +83,26 @@ object AudioDecoder {
             if (outIdx >= 0) {
                 val outBuf = codec.getOutputBuffer(outIdx)!!
                 if (bufferInfo.size > 0) {
+                    outBuf.position(bufferInfo.offset)
+                    outBuf.limit(bufferInfo.offset + bufferInfo.size)
                     outBuf.order(ByteOrder.LITTLE_ENDIAN)
-                    val shortCount = bufferInfo.size / 2
-                    val step = channels.coerceAtLeast(1)
+                    val totalShorts = bufferInfo.size / 2
                     var i = 0
-                    while (i + step - 1 < shortCount) {
-                        var sum = 0f
-                        for (c in 0 until step) {
-                            sum += outBuf.short / 32768.0f
+                    while (i + channels - 1 < totalShorts) {
+                        var sum = 0
+                        for (c in 0 until channels) {
+                            sum += outBuf.short.toInt()
                         }
-                        rawSamples.add(sum / step)
-                        i += step
+                        val monoShort = (sum / channels).toShort()
+                        if (frameIdx.toDouble() >= resamplePos) {
+                            val v = monoShort.toInt()
+                            shortBytes[0] = (v and 0xFF).toByte()
+                            shortBytes[1] = ((v ushr 8) and 0xFF).toByte()
+                            pcm16kBytes.write(shortBytes, 0, 2)
+                            resamplePos += resampleStep
+                        }
+                        frameIdx++
+                        i += channels
                     }
                 }
                 codec.releaseOutputBuffer(outIdx, false)
@@ -100,17 +116,9 @@ object AudioDecoder {
         codec.release()
         extractor.release()
 
-        if (srcSampleRate == 16000 || rawSamples.isEmpty()) {
-            return rawSamples.toFloatArray()
-        }
-
-        // Fast linear resample to 16 kHz
-        val ratio = srcSampleRate.toDouble() / 16000.0
-        val outLen = (rawSamples.size / ratio).toInt().coerceAtLeast(1)
-        return FloatArray(outLen) { idx ->
-            val srcPos = idx * ratio
-            val i0 = min(srcPos.toInt(), rawSamples.size - 1)
-            rawSamples[i0]
-        }
+        val raw = pcm16kBytes.toByteArray()
+        val sampleCount = raw.size / 2
+        val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        return FloatArray(sampleCount) { bb.short / 32768.0f }
     }
 }

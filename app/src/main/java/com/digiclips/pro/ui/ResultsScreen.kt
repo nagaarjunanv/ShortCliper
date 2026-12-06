@@ -1,5 +1,6 @@
 package com.digiclips.pro.ui
 
+import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -19,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -36,6 +38,7 @@ fun ResultsScreen(
     clips: List<RenderedClipItem>,
     onSaveToGallery: (RenderedClipItem) -> String,
     onEditInStudio: (RenderedClipItem) -> Unit,
+    onOpenHistory: () -> Unit,
     onBackHome: () -> Unit
 ) {
     val context = LocalContext.current
@@ -60,12 +63,34 @@ fun ResultsScreen(
         onDispose { exoPlayer.release() }
     }
 
+    fun shareClip(targetPackage: String? = null) {
+        val f = active.renderedFilePath?.let { File(it) }
+        if (f == null || !f.exists()) {
+            savedMsg = "Clip file not found—tap Edit in Studio and Save & Export first."
+            return
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "video/mp4"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_TEXT, "${active.candidate.editorState.hookText} ${active.candidate.hashtags}")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (targetPackage != null) setPackage(targetPackage)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(intent, "Share Viral Clip"))
+        }.onFailure {
+            intent.setPackage(null)
+            context.startActivity(Intent.createChooser(intent, "Share Viral Clip"))
+        }
+    }
+
     Scaffold(
         modifier = Modifier.fillMaxSize().safeDrawingPadding(),
         containerColor = Color(0xFFF8FAFC),
         topBar = {
             TopAppBar(
-                title = { Text("Your Viral Clips", fontWeight = FontWeight.Bold) },
+                title = { Text("Your Viral Clip", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBackHome) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Home")
@@ -82,7 +107,7 @@ fun ResultsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("${clips.size} Unique Clips Generated • Tap to switch clip", style = MaterialTheme.typography.labelLarge)
+            Text("${clips.size} Unique Clip(s) Generated • Tap to switch", style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 clips.forEachIndexed { idx, _ ->
                     FilterChip(
@@ -97,7 +122,6 @@ fun ResultsScreen(
                 }
             }
 
-            // 9:16 Rendered Clip Player
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -149,12 +173,49 @@ fun ResultsScreen(
                 Text("Save to Gallery", fontWeight = FontWeight.Bold)
             }
 
-            OutlinedButton(
+            Button(
                 onClick = { onEditInStudio(active) },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6D28D9)),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth().height(50.dp)
             ) {
-                Text("Edit Clip in Studio", fontWeight = FontWeight.SemiBold)
+                Text("Edit Clip in Studio", fontWeight = FontWeight.Bold)
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { shareClip("com.google.android.youtube") },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Share YouTube", style = MaterialTheme.typography.labelMedium)
+                }
+                Button(
+                    onClick = { shareClip("com.instagram.android") },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDB2777)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Share Instagram", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            OutlinedButton(
+                onClick = { shareClip(null) },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("More Share Options")
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onOpenHistory, modifier = Modifier.weight(1f)) {
+                    Text("View All Clips")
+                }
+                TextButton(onClick = onBackHome, modifier = Modifier.weight(1f)) {
+                    Text("Create Another Clip")
+                }
             }
         }
     }

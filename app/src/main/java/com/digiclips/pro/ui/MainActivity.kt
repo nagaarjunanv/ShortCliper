@@ -129,12 +129,13 @@ class MainActivity : ComponentActivity() {
                     val vad = ModelCatalog.models.first { it.id == "silero_vad" }
                     val whisperTiny = ModelCatalog.models.first { it.id == "whisper_tiny_int8" }
                     val whisperBase = ModelCatalog.models.first { it.id == "whisper_base_int8" }
+                    val whisperSmall = ModelCatalog.models.first { it.id == "whisper_small_int8" }
                     val activeId = storage.getActiveModelId()
                     val llm = ModelCatalog.models.firstOrNull { it.id == activeId && it.tier != ModelTier.SPEECH }
 
                     val missing = mutableListOf<String>()
                     if (!storage.isDownloaded(vad)) missing += "• Silero VAD (~2 MB)"
-                    if (!storage.isDownloaded(whisperTiny) && !storage.isDownloaded(whisperBase)) missing += "• Whisper Tiny (~99 MB) or Base (~161 MB)"
+                    if (!storage.isDownloaded(whisperTiny) && !storage.isDownloaded(whisperBase) && !storage.isDownloaded(whisperSmall)) missing += "• Whisper Tiny (~99 MB), Base (~161 MB), or Small (~375 MB)"
                     if (llm == null || !storage.isDownloaded(llm)) missing += "• A Qwen 3 model (0.6B, 1.7B, or 4B)"
 
                     if (missing.isNotEmpty()) {
@@ -221,6 +222,10 @@ class MainActivity : ComponentActivity() {
                             editorStatus = ""
                             screen = Screen.EDITOR
                         },
+                        onOpenHistory = {
+                            historyRuns = historyRepo.loadAll()
+                            screen = Screen.HISTORY
+                        },
                         onBackHome = { screen = Screen.HOME }
                     )
                     Screen.EDITOR -> ClipStudioEditorScreen(
@@ -258,12 +263,13 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
-                        onExport = { updated ->
+                        onExport = { updated, editedCues ->
                             editorState = updated
+                            cues = editedCues
                             isExporting = true
                             editorStatus = "Rendering 9:16 MP4 via Media3 GPU..."
                             val clipStartUs = updated.startMs * 1000L
-                            val relCues = cues
+                            val relCues = editedCues
                                 .filter { it.startUs in clipStartUs..(updated.endMs * 1000L) }
                                 .map { WordCue(it.word, (it.startUs - clipStartUs).coerceAtLeast(0L), (it.endUs - clipStartUs).coerceAtLeast(100_000L)) }
                             clipper.exportToMovies(
@@ -421,6 +427,35 @@ fun HomeScreen(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Hook Title Header", fontWeight = FontWeight.Bold)
                         Switch(checked = config.hookEnabled, onCheckedChange = { onConfigChange(config.copy(hookEnabled = it)) })
+                    }
+                    Text("Select Caption Style:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            Triple("Viral Yellow", "VIRAL MOMENT", 0xFFFACC15L),
+                            Triple("Neon Cyan", "NEXT LEVEL", 0xFF22D3EEL),
+                            Triple("Modern Clean", "TRENDING", 0xFFFFFFFFL),
+                            Triple("Energy Lime", "INSANE", 0xFF4ADE80L),
+                            Triple("Sunset Amber", "MUST WATCH", 0xFFFB923CL)
+                        ).forEach { (styleName, sample, hex) ->
+                            val sel = config.activeWordColorHex == hex
+                            Card(
+                                onClick = { onConfigChange(config.copy(activeWordColorHex = hex)) },
+                                border = BorderStroke(if (sel) 2.dp else 1.dp, if (sel) Color(0xFF4F46E5) else Color(0xFFE2E8F0)),
+                                colors = CardDefaults.cardColors(containerColor = if (sel) Color(0xFFEDE9FE) else Color(0xFFF8FAFC))
+                            ) {
+                                Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Box(Modifier.background(Color(0xFF0F172A), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 4.dp)) {
+                                        Text(sample, color = Color(hex), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.ExtraBold)
+                                    }
+                                    Text(styleName, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("WAIT FOR IT! 😱🔥", "HE DID NOT EXPECT THIS 😂", "INSANE CLUTCH 🔥").forEach { preset ->
+                            AssistChip(onClick = { onConfigChange(config.copy(customHookText = preset)) }, label = { Text(preset, style = MaterialTheme.typography.labelSmall) })
+                        }
                     }
                     OutlinedTextField(
                         value = config.customHookText,

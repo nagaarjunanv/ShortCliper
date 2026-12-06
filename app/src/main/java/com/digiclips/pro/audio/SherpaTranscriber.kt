@@ -38,7 +38,7 @@ class SherpaTranscriber(
         )
         val vad = Vad(assetManager = null, config = vadConfig)
 
-        val whisperLang = if (language.isBlank() || language == "ta" || language == "hi") "en" else language
+        val whisperLang = if (language.isBlank()) "en" else language
         val whisperConfig = OfflineWhisperModelConfig(
             encoder = whisperEncoderPath,
             decoder = whisperDecoderPath,
@@ -76,7 +76,6 @@ class SherpaTranscriber(
             cues += decodeSegmentToWords(recognizer, seg.samples, seg.start)
         }
 
-        // Fallback: if VAD threshold filtered everything (e.g. noisy/music clip), decode 15s chunks directly
         if (cues.isEmpty()) {
             val chunkSamples = 16000 * 15
             var pos = 0
@@ -91,7 +90,7 @@ class SherpaTranscriber(
 
         vad.release()
         recognizer.release()
-        return cues
+        return deduplicateRepeatedWords(cues)
     }
 
     private fun decodeSegmentToWords(
@@ -106,20 +105,52 @@ class SherpaTranscriber(
         val res = recognizer.getResult(stream)
         stream.release()
 
-        val text = res.text.trim()
-        if (text.isBlank()) return emptyList()
+        // Strip Whisper bracketed hallucinations like [Music], (Laughter), etc.
+        val cleaned = res.text
+            .replace(Regex("\\[.*?\\]|\\(.*?\\)"), " ")
+            .trim()
+        if (cleaned.isBlank()) return emptyList()
 
-        val words = text.split(Regex("\\s+")).filter { it.isNotBlank() }
-        if (words.isEmpty()) return emptyList()
+        val rawWords = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (rawWords.isEmpty()) return emptyList()
 
-        val segStartUs = (startSampleIdx.toLong() * 1_000_000L) / 16000L
+        // Collapse immediate stutters/repeats inside the segment (e.g., "the the the" -> "the")
+        val deduped = mutableListOf<String>()
+        for (w in rawWords) {
+            val norm = w.lowercase().trim(',', '.', '!', '?')
+            val prevNorm = deduped.lastOrNull()?.lowercase()?.trim(',', '.', '!', '?')
+            if (norm.isNotBlank() && norm != prevNorm) {
+                deduped += w
+            }
+        }
+        if (deduped.isEmpty()) return emptyList()
+
+        val segStartUs = (startSampleIdx * 1_000_000L) / 16000L
         val segDurUs = ((segSamples.size.toLong() * 1_000_000L) / 16000L).coerceAtLeast(300_000L)
-        val perWordUs = (segDurUs / words.size).coerceAtLeast(120_000L)
+        val perWordUs = (segDurUs / deduped.size).coerceAtLeast(120_000L)
 
-        return words.mapIndexed { idx, w ->
+        return deduped.mapIndexed { idx, w ->
             val st = segStartUs + idx * perWordUs
             val en = (st + perWordUs).coerceAtMost(segStartUs + segDurUs + 200_000L)
             WordCue(w, st, en)
         }
+    }
+
+    /**
+     * Removes consecutive duplicate words across segment boundaries so captions never repeat.
+     */
+    private fun deduplicateRepeatedWords(input: List<WordCue>): List<WordCue> {
+        if (input.isEmpty()) return input
+        val out = mutableListOf<WordCue>()
+        for (cue in input) {
+            val prev = out.lastOrNull()
+            val curNorm = cue.word.lowercase().trim(',', '.', '!', '?')
+            val prevNorm = prev?.word?.lowercase()?.trim(',', '.', '!', '?')
+            if (prev != null && curNorm == prevNorm && (cue.startUs - prev.endUs) < 1_000_000L) {
+                continue
+            }
+            out += cue
+        }
+        return out
     }
 }
