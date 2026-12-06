@@ -64,7 +64,7 @@ class MainActivity : ComponentActivity() {
         val storage = ModelStorageManager(applicationContext)
         val clipper = Media3Clipper(applicationContext)
         val historyRepo = HistoryRepository(applicationContext)
-        val brain = QwenViralBrain()
+        val brain = QwenViralBrain(applicationContext)
 
         setContent {
             MaterialTheme {
@@ -219,8 +219,14 @@ class MainActivity : ComponentActivity() {
 
                                 for (i in 0 until minOf(jsonArr.length(), genConfig.numClips)) {
                                     val o = jsonArr.getJSONObject(i)
-                                    val st = (o.optLong("start_sec", i * 30L) * 1000L).coerceIn(0L, (durationMs - 2000L).coerceAtLeast(0L))
-                                    val en = (o.optLong("end_sec", (st / 1000L) + genConfig.clipDurationSec) * 1000L).coerceIn(st + 2000L, durationMs)
+                                    var st = (o.optLong("start_sec", i * genConfig.clipDurationSec.toLong()) * 1000L)
+                                        .coerceIn(0L, (durationMs - 2000L).coerceAtLeast(0L))
+                                    // Prevent Clip 2 from duplicating Clip 1
+                                    if (candidates.any { kotlin.math.abs(it.editorState.startMs - st) < 5000L }) {
+                                        val zoneStep = (durationMs / genConfig.numClips.coerceAtLeast(1)).coerceAtLeast(2000L)
+                                        st = (i * zoneStep).coerceIn(0L, (durationMs - 2000L).coerceAtLeast(0L))
+                                    }
+                                    val en = (st + clipMs).coerceAtMost(durationMs).coerceAtLeast(st + 2000L).coerceAtMost(durationMs)
                                     val hook = genConfig.customHookText.ifBlank { o.optString("hook_headline", "WAIT FOR IT! 😱🔥") }
                                     candidates += GeneratedClipCandidate(
                                         index = i + 1,
@@ -228,6 +234,8 @@ class MainActivity : ComponentActivity() {
                                             sourceUriString = uri.toString(),
                                             clipTitle = "Viral Clip #${i + 1}",
                                             totalDurationMs = durationMs.coerceAtLeast(1000L),
+                                            windowMinMs = st,
+                                            windowMaxMs = en,
                                             startMs = st,
                                             endMs = en,
                                             isVertical916 = genConfig.isVertical916,
@@ -268,6 +276,8 @@ class MainActivity : ComponentActivity() {
                                         sourceUriString = uri.toString(),
                                         clipTitle = "Clip #${idx + 1}",
                                         totalDurationMs = durationMs.coerceAtLeast(1000L),
+                                        windowMinMs = st,
+                                        windowMaxMs = en,
                                         startMs = st,
                                         endMs = en,
                                         isVertical916 = genConfig.isVertical916,
@@ -315,7 +325,7 @@ class MainActivity : ComponentActivity() {
                             if (renderSuccessCount > 0) "Rendered $renderSuccessCount/${candidates.size} MP4 clips" else "Render failed: $lastRenderErr"
                         )
 
-                        historyRepo.saveRun(sourceLabel, stageLogs, outItems)
+                        historyRepo.saveRun(sourceLabel, stageLogs, outItems, allCues)
                         historyRuns = historyRepo.loadAll()
                         renderedClips = outItems
                         screen = Screen.RESULTS
@@ -375,13 +385,23 @@ class MainActivity : ComponentActivity() {
                     Screen.HISTORY -> HistoryScreen(
                         runs = historyRuns,
                         onOpenResults = { run ->
+                            cues = run.cues
                             renderedClips = run.clips
                             screen = Screen.RESULTS
                         },
-                        onEditClip = { item ->
+                        onEditClip = { run, item ->
+                            cues = run.cues
                             editorState = item.candidate.editorState
                             editorStatus = ""
                             screen = Screen.EDITOR
+                        },
+                        onDeleteRuns = { ids ->
+                            historyRepo.deleteRuns(ids)
+                            historyRuns = historyRepo.loadAll()
+                        },
+                        onDeleteAll = {
+                            historyRepo.deleteAll()
+                            historyRuns = emptyList()
                         },
                         onBack = { screen = Screen.HOME }
                     )

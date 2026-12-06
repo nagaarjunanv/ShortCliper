@@ -1,18 +1,29 @@
 package com.digiclips.pro.ai
 
+import android.content.Context
+import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 
-class QwenViralBrain {
+class QwenViralBrain(private val context: Context) {
     private var engine: Engine? = null
 
     suspend fun init(modelPath: String) = withContext(Dispatchers.IO) {
         engine?.close()
-        val newEngine = Engine(EngineConfig(modelPath = modelPath))
-        newEngine.initialize()
-        engine = newEngine
+        val cachePath = context.cacheDir.absolutePath
+        val gpuResult = runCatching {
+            val e = Engine(EngineConfig(modelPath = modelPath, backend = Backend.GPU(), cacheDir = cachePath))
+            e.initialize()
+            e
+        }
+        engine = gpuResult.getOrElse {
+            val cpuEngine = Engine(EngineConfig(modelPath = modelPath, backend = Backend.CPU(), cacheDir = cachePath))
+            cpuEngine.initialize()
+            cpuEngine
+        }
     }
 
     suspend fun selectViralSegments(
@@ -20,24 +31,27 @@ class QwenViralBrain {
         numClips: Int,
         targetClipSec: Int,
         languageHint: String = "Tanglish/English"
-    ): String = withContext(Dispatchers.IO) {
-        val activeEngine = engine ?: error("No active Qwen 3 model loaded")
-        val prompt = """
-            You are a viral short-form video editor.
-            Read this timestamped $languageHint transcript and pick the $numClips most engaging, funny, or high-retention moments (each around ${targetClipSec}s long).
-            Return ONLY a valid JSON array of objects, with no extra text:
-            [{"start_sec": 12, "end_sec": 42, "hook_headline": "SHORT 4-WORD EMOJI HOOK", "viral_score": 88, "summary": "1-sentence summary", "why_viral": "Why viewers watch to the end"}]
+    ): String = withTimeout(25_000L) {
+        withContext(Dispatchers.IO) {
+            val activeEngine = engine ?: error("No active Qwen 3 model loaded")
+            val prompt = """
+                /no_think
+                You are a viral short-form video editor.
+                Pick $numClips DISTINCT non-overlapping moments (each ~${targetClipSec}s) from this $languageHint transcript.
+                Return ONLY a JSON array, no explanation:
+                [{"start_sec": 0, "end_sec": $targetClipSec, "hook_headline": "SHORT EMOJI HOOK", "viral_score": 88, "summary": "1-sentence summary", "why_viral": "Why it hooks viewers"}]
 
-            Transcript:
-            $timestampedTranscript
-        """.trimIndent()
-        val sb = StringBuilder()
-        activeEngine.createConversation().use { conv ->
-            conv.sendMessageAsync(prompt).collect { chunk ->
-                sb.append(chunk.toString())
+                Transcript:
+                $timestampedTranscript
+            """.trimIndent()
+            val sb = StringBuilder()
+            activeEngine.createConversation().use { conv ->
+                conv.sendMessageAsync(prompt).collect { chunk ->
+                    sb.append(chunk.toString())
+                }
             }
+            sb.toString().replace(Regex("<think>[\\s\\S]*?</think>"), "").trim()
         }
-        sb.toString().replace(Regex("<think>[\\s\\S]*?</think>"), "").trim()
     }
 
     fun close() {

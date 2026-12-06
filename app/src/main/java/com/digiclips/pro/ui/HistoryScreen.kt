@@ -8,8 +8,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -21,18 +22,44 @@ import com.digiclips.pro.history.PipelineRunRecord
 fun HistoryScreen(
     runs: List<PipelineRunRecord>,
     onOpenResults: (PipelineRunRecord) -> Unit,
-    onEditClip: (RenderedClipItem) -> Unit,
+    onEditClip: (PipelineRunRecord, RenderedClipItem) -> Unit,
+    onDeleteRuns: (Set<String>) -> Unit,
+    onDeleteAll: () -> Unit,
     onBack: () -> Unit
 ) {
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val allSelected = runs.isNotEmpty() && selectedIds.size == runs.size
+
     Scaffold(
         modifier = Modifier.fillMaxSize().safeDrawingPadding(),
         containerColor = Color(0xFFF8FAFC),
         topBar = {
             TopAppBar(
-                title = { Text("Pipeline History & Clips", fontWeight = FontWeight.Bold) },
+                title = { Text("Pipeline History", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    if (runs.isNotEmpty()) {
+                        TextButton(onClick = {
+                            selectedIds = if (allSelected) emptySet() else runs.map { it.id }.toSet()
+                        }) {
+                            Text(if (allSelected) "Clear" else "Select All")
+                        }
+                        if (selectedIds.isNotEmpty()) {
+                            TextButton(onClick = {
+                                onDeleteRuns(selectedIds)
+                                selectedIds = emptySet()
+                            }) {
+                                Text("Delete (${selectedIds.size})", color = Color(0xFFDC2626), fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            TextButton(onClick = onDeleteAll) {
+                                Text("Delete All", color = Color(0xFFDC2626))
+                            }
+                        }
                     }
                 }
             )
@@ -49,16 +76,32 @@ fun HistoryScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(runs, key = { it.id }) { run ->
+                    val checked = run.id in selectedIds
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = Color.White),
-                        border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                        border = BorderStroke(1.dp, if (checked) Color(0xFF4F46E5) else Color(0xFFE2E8F0)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(run.sourceLabel, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                Text(run.timestampLabel, style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { isChecked ->
+                                        selectedIds = if (isChecked) selectedIds + run.id else selectedIds - run.id
+                                    }
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(run.sourceLabel, fontWeight = FontWeight.Bold)
+                                    Text(run.timestampLabel, style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                                }
+                                IconButton(onClick = { onDeleteRuns(setOf(run.id)) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete run", tint = Color(0xFFDC2626))
+                                }
                             }
 
                             run.stages.forEach { st ->
@@ -76,9 +119,7 @@ fun HistoryScreen(
                                         Text(st.stageName, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                                         Text(st.detail, style = MaterialTheme.typography.labelSmall, color = Color(0xFF475569))
                                     }
-                                    Box(
-                                        modifier = Modifier.background(bg, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp)
-                                    ) {
+                                    Box(modifier = Modifier.background(bg, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp)) {
                                         Text(if (st.passed) "PASS" else "FAIL", color = fg, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                     }
                                 }
@@ -94,7 +135,7 @@ fun HistoryScreen(
                                         Text("View ${run.clips.size} Clip(s)")
                                     }
                                     OutlinedButton(
-                                        onClick = { onEditClip(run.clips.first()) },
+                                        onClick = { onEditClip(run, run.clips.first()) },
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Text("Edit Clip 1")

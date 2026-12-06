@@ -3,6 +3,7 @@ package com.digiclips.pro.history
 import android.content.Context
 import com.digiclips.pro.editor.*
 import com.digiclips.pro.ui.RenderedClipItem
+import com.digiclips.pro.video.WordCue
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -21,7 +22,8 @@ data class PipelineRunRecord(
     val timestampLabel: String,
     val sourceLabel: String,
     val stages: List<StageStatusLog>,
-    val clips: List<RenderedClipItem>
+    val clips: List<RenderedClipItem>,
+    val cues: List<WordCue> = emptyList()
 )
 
 class HistoryRepository(private val context: Context) {
@@ -36,11 +38,7 @@ class HistoryRepository(private val context: Context) {
                 val stagesArr = obj.getJSONArray("stages")
                 val stages = (0 until stagesArr.length()).map { sIdx ->
                     val so = stagesArr.getJSONObject(sIdx)
-                    StageStatusLog(
-                        stageName = so.getString("stageName"),
-                        passed = so.getBoolean("passed"),
-                        detail = so.getString("detail")
-                    )
+                    StageStatusLog(so.getString("stageName"), so.getBoolean("passed"), so.getString("detail"))
                 }
                 val clipsArr = obj.getJSONArray("clips")
                 val clips = (0 until clipsArr.length()).map { cIdx ->
@@ -49,6 +47,8 @@ class HistoryRepository(private val context: Context) {
                         sourceUriString = co.getString("sourceUriString"),
                         clipTitle = co.optString("clipTitle", "Clip #${cIdx + 1}"),
                         totalDurationMs = co.optLong("totalDurationMs", 30_000L),
+                        windowMinMs = co.optLong("windowMinMs", co.optLong("startMs", 0L)),
+                        windowMaxMs = co.optLong("windowMaxMs", co.optLong("endMs", 30_000L)),
                         startMs = co.optLong("startMs", 0L),
                         endMs = co.optLong("endMs", 30_000L),
                         hookText = co.optString("hookText", "WAIT FOR IT!"),
@@ -66,32 +66,45 @@ class HistoryRepository(private val context: Context) {
                         renderedFilePath = co.optString("renderedFilePath", "").ifBlank { null }
                     )
                 }
+                val cuesArr = obj.optJSONArray("cues")
+                val cues = if (cuesArr != null) {
+                    (0 until cuesArr.length()).map { wIdx ->
+                        val wo = cuesArr.getJSONObject(wIdx)
+                        WordCue(wo.getString("w"), wo.getLong("s"), wo.getLong("e"))
+                    }
+                } else emptyList()
+
                 PipelineRunRecord(
                     id = obj.getString("id"),
                     timestampLabel = obj.getString("timestampLabel"),
                     sourceLabel = obj.getString("sourceLabel"),
                     stages = stages,
-                    clips = clips
+                    clips = clips,
+                    cues = cues
                 )
             }
         }.getOrElse { emptyList() }
     }
 
-    fun saveRun(sourceLabel: String, stages: List<StageStatusLog>, clips: List<RenderedClipItem>) {
+    fun saveRun(sourceLabel: String, stages: List<StageStatusLog>, clips: List<RenderedClipItem>, cues: List<WordCue>) {
         val current = loadAll().toMutableList()
         val label = SimpleDateFormat("MMM dd, HH:mm", Locale.getDefault()).format(Date())
-        val newRec = PipelineRunRecord(
-            id = System.currentTimeMillis().toString(),
-            timestampLabel = label,
-            sourceLabel = sourceLabel,
-            stages = stages,
-            clips = clips
-        )
-        current.add(0, newRec)
-        val trimmed = current.take(25)
+        current.add(0, PipelineRunRecord(System.currentTimeMillis().toString(), label, sourceLabel, stages, clips, cues))
+        persist(current.take(25))
+    }
 
+    fun deleteRuns(ids: Set<String>) {
+        val remaining = loadAll().filterNot { it.id in ids }
+        persist(remaining)
+    }
+
+    fun deleteAll() {
+        persist(emptyList())
+    }
+
+    private fun persist(records: List<PipelineRunRecord>) {
         val rootArr = JSONArray()
-        trimmed.forEach { rec ->
+        records.forEach { rec ->
             val obj = JSONObject().apply {
                 put("id", rec.id)
                 put("timestampLabel", rec.timestampLabel)
@@ -112,6 +125,8 @@ class HistoryRepository(private val context: Context) {
                             put("sourceUriString", es.sourceUriString)
                             put("clipTitle", es.clipTitle)
                             put("totalDurationMs", es.totalDurationMs)
+                            put("windowMinMs", es.windowMinMs)
+                            put("windowMaxMs", es.windowMaxMs)
                             put("startMs", es.startMs)
                             put("endMs", es.endMs)
                             put("hookText", es.hookText)
@@ -121,6 +136,15 @@ class HistoryRepository(private val context: Context) {
                             put("whyViral", item.candidate.whyViral)
                             put("hashtags", item.candidate.hashtags)
                             put("renderedFilePath", item.renderedFilePath ?: "")
+                        })
+                    }
+                })
+                put("cues", JSONArray().apply {
+                    rec.cues.take(1500).forEach { c ->
+                        put(JSONObject().apply {
+                            put("w", c.word)
+                            put("s", c.startUs)
+                            put("e", c.endUs)
                         })
                     }
                 })

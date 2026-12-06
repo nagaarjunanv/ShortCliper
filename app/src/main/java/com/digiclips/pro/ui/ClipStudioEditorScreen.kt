@@ -1,9 +1,11 @@
 package com.digiclips.pro.ui
 
+import android.graphics.Typeface
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -20,17 +22,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.digiclips.pro.editor.*
 import com.digiclips.pro.video.WordCue
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 @Composable
 fun ClipStudioEditorScreen(
@@ -49,7 +58,17 @@ fun ClipStudioEditorScreen(
     var showGamingDialog by remember { mutableStateOf(false) }
     val tabs = listOf("Trim & Speed", "Layout", "Hook Banner", "Captions", "Overlays", "Filters")
 
-    // Real ExoPlayer bound to selected clip Uri & [startMs, endMs]
+    val captionFontFamily = remember(state.captionFont) {
+        runCatching {
+            FontFamily(Typeface.createFromAsset(context.assets, state.captionFont.assetFile))
+        }.getOrElse { FontFamily.SansSerif }
+    }
+    val hookFontFamily = remember(state.hookFont) {
+        runCatching {
+            FontFamily(Typeface.createFromAsset(context.assets, state.hookFont.assetFile))
+        }.getOrElse { FontFamily.SansSerif }
+    }
+
     val exoPlayer = remember(state.sourceUriString) {
         ExoPlayer.Builder(context).build().apply {
             if (state.sourceUriString.isNotBlank()) {
@@ -71,10 +90,10 @@ fun ClipStudioEditorScreen(
         exoPlayer.setPlaybackSpeed(state.playbackSpeed)
         while (true) {
             currentPosMs = exoPlayer.currentPosition
-            if (currentPosMs >= state.endMs) {
+            if (currentPosMs >= state.endMs || currentPosMs < state.startMs) {
                 exoPlayer.seekTo(state.startMs)
             }
-            delay(150L)
+            delay(120L)
         }
     }
 
@@ -84,7 +103,7 @@ fun ClipStudioEditorScreen(
             title = { Text("Gaming Split Cropper (16:9)", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("1. Choose Streamer Facecam Corner (Top ${(state.gamingTopSplitRatio * 100).toInt()}%)")
+                    Text("1. Streamer Facecam Corner (Top ${(state.gamingTopSplitRatio * 100).toInt()}%)")
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FacecamCorner.entries.forEach { corner ->
                             FilterChip(
@@ -94,19 +113,16 @@ fun ClipStudioEditorScreen(
                             )
                         }
                     }
-                    Text("2. Top/Bottom Split Ratio: ${(state.gamingTopSplitRatio * 100).toInt()}% / ${100 - (state.gamingTopSplitRatio * 100).toInt()}%")
-                    Slider(
-                        value = state.gamingTopSplitRatio,
-                        onValueChange = { state = state.copy(gamingTopSplitRatio = it) },
-                        valueRange = 0.25f..0.55f
-                    )
+                    Text("2. Top/Bottom Split: ${(state.gamingTopSplitRatio * 100).toInt()}% / ${100 - (state.gamingTopSplitRatio * 100).toInt()}%")
+                    Slider(value = state.gamingTopSplitRatio, onValueChange = { state = state.copy(gamingTopSplitRatio = it) }, valueRange = 0.25f..0.55f)
                 }
             },
-            confirmButton = {
-                Button(onClick = { showGamingDialog = false }) { Text("Apply Gaming Layout") }
-            }
+            confirmButton = { Button(onClick = { showGamingDialog = false }) { Text("Apply") } }
         )
     }
+
+    val previewW = 132.dp
+    val previewH = 220.dp
 
     Scaffold(
         modifier = Modifier.fillMaxSize().safeDrawingPadding(),
@@ -142,12 +158,9 @@ fun ClipStudioEditorScreen(
                 )
             }
 
-            // Real 9:16 Video Preview with ExoPlayer + Live Hook & Caption Overlay
+            // 9:16 Live Preview with Draggable Hook & Badge + Filter Tint + Real FontFamily
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp)
-                    .background(Color(0xFF0F172A)),
+                modifier = Modifier.fillMaxWidth().height(232.dp).background(Color(0xFF0F172A)),
                 contentAlignment = Alignment.Center
             ) {
                 val previewBg = when (state.layoutMode) {
@@ -155,15 +168,17 @@ fun ClipStudioEditorScreen(
                     CanvasLayoutMode.BLUR_BG -> Color(0xFF334155)
                     else -> Color.Black
                 }
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
-                        .width(124.dp)
-                        .height(206.dp)
+                        .width(previewW)
+                        .height(previewH)
                         .clip(RoundedCornerShape(12.dp))
                         .background(previewBg)
-                        .border(1.dp, Color(0xFF64748B), RoundedCornerShape(12.dp)),
-                    contentAlignment = Alignment.Center
+                        .border(1.dp, Color(0xFF64748B), RoundedCornerShape(12.dp))
                 ) {
+                    val boxW = constraints.maxWidth.toFloat()
+                    val boxH = constraints.maxHeight.toFloat()
+
                     if (state.sourceUriString.isNotBlank()) {
                         AndroidView(
                             factory = { ctx ->
@@ -174,54 +189,128 @@ fun ClipStudioEditorScreen(
                             },
                             modifier = Modifier.fillMaxSize()
                         )
-                    } else {
-                        Text("No video selected", color = Color.White, style = MaterialTheme.typography.labelSmall)
                     }
 
-                    if (state.hookBannerEnabled) {
-                        Text(
-                            text = state.hookText,
-                            color = Color(state.hookTextColorHex),
-                            style = MaterialTheme.typography.labelSmall,
+                    // Visual Filter Tint Preview Overlay
+                    val filterTint = when (state.filterPreset) {
+                        VideoFilterPreset.NORMAL -> Color.Transparent
+                        VideoFilterPreset.VIBRANT_POP -> Color(0x18F59E0B)
+                        VideoFilterPreset.WARM_GOLDEN -> Color(0x28F97316)
+                        VideoFilterPreset.COOL_CYBER -> Color(0x2806B6D4)
+                        VideoFilterPreset.DRAMATIC_BW -> Color(0x55111827)
+                        VideoFilterPreset.CRISP_BRIGHT -> Color(0x1EFFFFFF)
+                    }
+                    if (filterTint != Color.Transparent) {
+                        Box(Modifier.fillMaxSize().background(filterTint))
+                    }
+
+                    // Draggable & Resizable Hook Banner
+                    if (state.hookBannerEnabled && state.hookText.isNotBlank()) {
+                        Box(
                             modifier = Modifier
+                                .offset {
+                                    IntOffset(
+                                        ((state.hookPosX - 0.5f) * boxW).roundToInt(),
+                                        ((state.hookPosY - 0.14f) * boxH).roundToInt()
+                                    )
+                                }
                                 .align(Alignment.TopCenter)
-                                .padding(top = 10.dp, start = 4.dp, end = 4.dp)
-                                .background(Color(state.hookBgColorHex), RoundedCornerShape(4.dp))
-                                .padding(horizontal = 5.dp, vertical = 2.dp)
-                        )
+                                .padding(top = 12.dp)
+                                .pointerInput(Unit) {
+                                    detectDragGestures { change, dragAmount ->
+                                        change.consume()
+                                        state = state.copy(
+                                            hookPosX = (state.hookPosX + dragAmount.x / boxW).coerceIn(0.15f, 0.85f),
+                                            hookPosY = (state.hookPosY + dragAmount.y / boxH).coerceIn(0.08f, 0.85f)
+                                        )
+                                    }
+                                }
+                                .background(Color(state.hookBgColorHex), RoundedCornerShape(5.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = state.hookText,
+                                color = Color(state.hookTextColorHex),
+                                fontFamily = hookFontFamily,
+                                fontSize = (9f * state.hookScale).sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
-                    if (state.badgeEnabled) {
-                        Text(
-                            text = state.badgeText,
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelSmall,
+
+                    // Draggable & Resizable Floating Badge
+                    if (state.badgeEnabled && state.badgeText.isNotBlank()) {
+                        Box(
                             modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 34.dp, end = 4.dp)
+                                .offset {
+                                    IntOffset(
+                                        ((state.badgePosX - 0.5f) * boxW).roundToInt(),
+                                        ((state.badgePosY - 0.24f) * boxH).roundToInt()
+                                    )
+                                }
+                                .align(Alignment.TopCenter)
+                                .padding(top = 38.dp)
+                                .pointerInput(Unit) {
+                                    detectDragGestures { change, dragAmount ->
+                                        change.consume()
+                                        state = state.copy(
+                                            badgePosX = (state.badgePosX + dragAmount.x / boxW).coerceIn(0.15f, 0.85f),
+                                            badgePosY = (state.badgePosY + dragAmount.y / boxH).coerceIn(0.08f, 0.88f)
+                                        )
+                                    }
+                                }
                                 .background(Color(state.badgeColorHex), RoundedCornerShape(4.dp))
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                        )
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = state.badgeText,
+                                color = Color.White,
+                                fontFamily = hookFontFamily,
+                                fontSize = (8f * state.badgeScale).sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
+
+                    // Multi-word Karaoke Caption Preview
                     if (state.captionsEnabled) {
-                        val activeWord = cues.firstOrNull { currentPosMs * 1000L in it.startUs..it.endUs }?.word
-                            ?: cues.firstOrNull()?.word ?: "CAPTION"
-                        val displayWord = if (state.forceUppercase) activeWord.uppercase() else activeWord
+                        val relUs = (currentPosMs - state.startMs).coerceAtLeast(0L) * 1000L
+                        val activeIdx = cues.indexOfFirst { relUs in it.startUs..it.endUs }.takeIf { it >= 0 } ?: 0
+                        val captionAnnotated = if (cues.isNotEmpty()) {
+                            val gs = (activeIdx / 3) * 3
+                            val ge = minOf(cues.size, gs + 3)
+                            buildAnnotatedString {
+                                for (i in gs until ge) {
+                                    val w = if (state.forceUppercase) cues[i].word.uppercase() else cues[i].word
+                                    withStyle(SpanStyle(color = if (i == activeIdx) Color(state.activeWordColorHex) else Color(state.inactiveWordColorHex))) {
+                                        append(if (i == gs) w else " $w")
+                                    }
+                                }
+                            }
+                        } else {
+                            buildAnnotatedString {
+                                withStyle(SpanStyle(color = Color(state.activeWordColorHex))) { append("SAMPLE ") }
+                                withStyle(SpanStyle(color = Color(state.inactiveWordColorHex))) { append("CAPTION") }
+                            }
+                        }
                         Text(
-                            text = displayWord,
-                            color = Color(state.activeWordColorHex),
+                            text = captionAnnotated,
+                            fontFamily = captionFontFamily,
                             fontWeight = FontWeight.ExtraBold,
-                            style = MaterialTheme.typography.labelMedium,
+                            fontSize = (10f * state.captionScale).sp,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(bottom = 16.dp)
-                                .background(Color(state.captionBgColorHex), RoundedCornerShape(4.dp))
+                                .padding(bottom = 18.dp, start = 4.dp, end = 4.dp)
+                                .background(Color(state.captionBgColorHex), RoundedCornerShape(5.dp))
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
             }
 
-            // Playback & Scrub Controls
+            // Playback & Locked Clip Scrub Controls
+            val relSec = ((currentPosMs - state.startMs).coerceAtLeast(0L)) / 1000f
+            val clipLenSec = ((state.endMs - state.startMs).coerceAtLeast(0L)) / 1000f
             Row(
                 modifier = Modifier.fillMaxWidth().background(Color(0xFF1E293B)).padding(horizontal = 10.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -229,75 +318,54 @@ fun ClipStudioEditorScreen(
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = {
-                        if (exoPlayer.isPlaying) {
-                            exoPlayer.pause()
-                            isPlaying = false
-                        } else {
-                            exoPlayer.play()
-                            isPlaying = true
-                        }
+                        if (exoPlayer.isPlaying) { exoPlayer.pause(); isPlaying = false } else { exoPlayer.play(); isPlaying = true }
                     }) {
                         Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = "Play/Pause", tint = Color.White)
                     }
-                    FilledTonalButton(onClick = {
-                        val next = (currentPosMs - 500L).coerceAtLeast(state.startMs)
-                        exoPlayer.seekTo(next)
-                    }) { Text("-0.5s") }
-                    FilledTonalButton(onClick = {
-                        val next = (currentPosMs + 500L).coerceAtMost(state.endMs)
-                        exoPlayer.seekTo(next)
-                    }) { Text("+0.5s") }
+                    FilledTonalButton(onClick = { exoPlayer.seekTo((currentPosMs - 500L).coerceAtLeast(state.startMs)) }) { Text("-0.5s") }
+                    FilledTonalButton(onClick = { exoPlayer.seekTo((currentPosMs + 500L).coerceAtMost(state.endMs)) }) { Text("+0.5s") }
                 }
-                Text(
-                    "${"%.1f".format(currentPosMs / 1000f)}s / ${"%.1f".format(state.endMs / 1000f)}s",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelMedium
-                )
+                Text("${"%.1f".format(relSec)}s / ${"%.1f".format(clipLenSec)}s", color = Color.White, style = MaterialTheme.typography.labelMedium)
             }
 
             ScrollableTabRow(selectedTabIndex = selectedTab) {
                 tabs.forEachIndexed { index, title ->
-                    Tab(
-                        selected = selectedTab == index,
-                        onClick = { selectedTab = index },
-                        text = { Text(title) }
-                    )
+                    Tab(selected = selectedTab == index, onClick = { selectedTab = index }, text = { Text(title) })
                 }
             }
 
             Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
+                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 when (selectedTab) {
-                    0 -> { // Trim & Speed
-                        Text("Start Position: ${"%.1f".format(state.startMs / 1000f)}s")
+                    0 -> { // Trim locked strictly within [windowMinMs, windowMaxMs]!
+                        val minF = state.windowMinMs.toFloat()
+                        val maxF = state.windowMaxMs.toFloat().coerceAtLeast(minF + 1000f)
+                        Text("Clip Window: ${"%.1f".format((state.startMs - state.windowMinMs) / 1000f)}s - ${"%.1f".format((state.endMs - state.windowMinMs) / 1000f)}s (Locked to selected clip)")
+                        Text("Start Offset: ${"%.1f".format((state.startMs - state.windowMinMs) / 1000f)}s")
                         Slider(
-                            value = state.startMs.toFloat(),
+                            value = state.startMs.toFloat().coerceIn(minF, maxF),
                             onValueChange = {
-                                val v = it.toLong().coerceAtMost((state.endMs - 1000L).coerceAtLeast(0L))
+                                val v = it.toLong().coerceIn(state.windowMinMs, (state.endMs - 1000L).coerceAtLeast(state.windowMinMs))
                                 state = state.copy(startMs = v)
                                 exoPlayer.seekTo(v)
                             },
-                            valueRange = 0f..state.totalDurationMs.toFloat().coerceAtLeast(1000f)
+                            valueRange = minF..maxF
                         )
-                        Text("End Position: ${"%.1f".format(state.endMs / 1000f)}s")
+                        Text("End Offset: ${"%.1f".format((state.endMs - state.windowMinMs) / 1000f)}s")
                         Slider(
-                            value = state.endMs.toFloat(),
-                            onValueChange = { state = state.copy(endMs = it.toLong().coerceAtLeast(state.startMs + 1000L)) },
-                            valueRange = 0f..state.totalDurationMs.toFloat().coerceAtLeast(1000f)
+                            value = state.endMs.toFloat().coerceIn(minF, maxF),
+                            onValueChange = {
+                                val v = it.toLong().coerceIn((state.startMs + 1000L).coerceAtMost(state.windowMaxMs), state.windowMaxMs)
+                                state = state.copy(endMs = v)
+                            },
+                            valueRange = minF..maxF
                         )
                         Text("Playback Tempo / Speed", style = MaterialTheme.typography.titleSmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(0.75f, 1.0f, 1.25f, 1.5f).forEach { spd ->
-                                FilterChip(
-                                    selected = state.playbackSpeed == spd,
-                                    onClick = { state = state.copy(playbackSpeed = spd) },
-                                    label = { Text("${spd}x") }
-                                )
+                                FilterChip(selected = state.playbackSpeed == spd, onClick = { state = state.copy(playbackSpeed = spd) }, label = { Text("${spd}x") })
                             }
                         }
                     }
@@ -324,10 +392,7 @@ fun ClipStudioEditorScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 listOf(0xFF000000L, 0xFF0F172AL, 0xFF1E1B4BL, 0xFF7F1D1DL, 0xFF3B0764L, 0xFFFFFFFFL).forEach { hex ->
                                     Box(
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(hex))
+                                        modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(hex))
                                             .border(if (state.fillBgColorHex == hex) 3.dp else 1.dp, if (state.fillBgColorHex == hex) Color(0xFF4F46E5) else Color.Gray, CircleShape)
                                             .clickable { state = state.copy(fillBgColorHex = hex) }
                                     )
@@ -336,34 +401,28 @@ fun ClipStudioEditorScreen(
                         }
                         if (state.layoutMode == CanvasLayoutMode.GAMING_SPLIT) {
                             OutlinedButton(onClick = { showGamingDialog = true }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Adjust Streamer Cam (${state.facecamCorner.label}) & Split Ratio")
+                                Text("Adjust Streamer Cam (${state.facecamCorner.label}) & Split")
                             }
                         }
-                        Text("Export Video Resolution", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text("Export Quality", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ExportResolution.entries.forEach { res ->
-                                FilterChip(
-                                    selected = state.resolution == res,
-                                    onClick = { state = state.copy(resolution = res) },
-                                    label = { Text(res.label) }
-                                )
+                                FilterChip(selected = state.resolution == res, onClick = { state = state.copy(resolution = res) }, label = { Text(res.label) })
                             }
                         }
                     }
-                    2 -> { // Hook Banner
+                    2 -> { // Hook Banner (Drag on preview + Size + Font + Color)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Enable Top Hook Banner")
+                            Text("Enable Top Hook Banner (Drag in Preview)")
                             Switch(checked = state.hookBannerEnabled, onCheckedChange = { state = state.copy(hookBannerEnabled = it) })
                         }
-                        OutlinedTextField(
-                            value = state.hookText,
-                            onValueChange = { state = state.copy(hookText = it) },
-                            label = { Text("Hook Headline") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        OutlinedTextField(value = state.hookText, onValueChange = { state = state.copy(hookText = it) }, label = { Text("Hook Headline") }, modifier = Modifier.fillMaxWidth())
+                        Text("Hook Size: ${"%.1f".format(state.hookScale)}x")
+                        Slider(value = state.hookScale, onValueChange = { state = state.copy(hookScale = it) }, valueRange = 0.7f..1.6f)
+                        Text("Hook Font Family", style = MaterialTheme.typography.titleSmall)
                         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("WAIT FOR IT 😱", "BEST MOMENT 🔥", "PART 2 IS CRAZY", "DON'T BLINK").forEach { preset ->
-                                AssistChip(onClick = { state = state.copy(hookText = preset) }, label = { Text(preset) })
+                            CaptionFont.entries.forEach { font ->
+                                FilterChip(selected = state.hookFont == font, onClick = { state = state.copy(hookFont = font) }, label = { Text(font.label) })
                             }
                         }
                     }
@@ -382,63 +441,35 @@ fun ClipStudioEditorScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(if (isTranscribing) "Transcribing with Silero VAD + Whisper..." else "Auto-Transcribe Audio (Sherpa-ONNX)")
+                            Text(if (isTranscribing) "Transcribing..." else "Re-Transcribe Clip Audio (Sherpa-ONNX)")
                         }
-                        Text("Caption Language", style = MaterialTheme.typography.titleSmall)
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CaptionLanguage.entries.forEach { lang ->
-                                FilterChip(selected = state.captionLanguage == lang, onClick = { state = state.copy(captionLanguage = lang) }, label = { Text(lang.label) })
-                            }
-                        }
-                        Text("Font Family", style = MaterialTheme.typography.titleSmall)
+                        Text("Caption Size: ${"%.1f".format(state.captionScale)}x")
+                        Slider(value = state.captionScale, onValueChange = { state = state.copy(captionScale = it) }, valueRange = 0.7f..1.5f)
+                        Text("Caption Font Family", style = MaterialTheme.typography.titleSmall)
                         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CaptionFont.entries.forEach { font ->
                                 FilterChip(selected = state.captionFont == font, onClick = { state = state.copy(captionFont = font) }, label = { Text(font.label) })
                             }
                         }
-                        Text("Active Word Color", style = MaterialTheme.typography.titleSmall)
+                        Text("Active Word Highlight Color", style = MaterialTheme.typography.titleSmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             listOf(0xFFFACC15L, 0xFF22D3EEL, 0xFF4ADE80L, 0xFFF43F5EL, 0xFFFFFFFFL).forEach { hex ->
                                 Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(hex))
+                                    modifier = Modifier.size(34.dp).clip(CircleShape).background(Color(hex))
                                         .border(if (state.activeWordColorHex == hex) 3.dp else 1.dp, if (state.activeWordColorHex == hex) Color.Black else Color.Gray, CircleShape)
                                         .clickable { state = state.copy(activeWordColorHex = hex) }
                                 )
                             }
                         }
-                        Text("Caption Animation", style = MaterialTheme.typography.titleSmall)
-                        CaptionAnimation.entries.forEach { anim ->
-                            Card(
-                                onClick = { state = state.copy(captionAnimation = anim) },
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = CardDefaults.cardColors(containerColor = if (state.captionAnimation == anim) Color(0xFFEDE9FE) else Color(0xFFF1F5F9))
-                            ) {
-                                Column(Modifier.padding(12.dp)) {
-                                    Text(anim.label, fontWeight = FontWeight.Bold)
-                                    Text(anim.subtitle, style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-                        }
                     }
-                    4 -> { // Overlays (Stickers & Floating Badges)
+                    4 -> { // Overlays (Drag on preview + Size + Text)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Stickers & Floating Badges")
+                            Text("Floating Badge (Drag in Preview)")
                             Switch(checked = state.badgeEnabled, onCheckedChange = { state = state.copy(badgeEnabled = it) })
                         }
-                        OutlinedTextField(
-                            value = state.badgeText,
-                            onValueChange = { state = state.copy(badgeText = it) },
-                            label = { Text("Badge Text") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("VIRAL", "WAIT FOR END", "BREAKING", "100% REAL").forEach { b ->
-                                AssistChip(onClick = { state = state.copy(badgeEnabled = true, badgeText = b) }, label = { Text(b) })
-                            }
-                        }
+                        OutlinedTextField(value = state.badgeText, onValueChange = { state = state.copy(badgeText = it) }, label = { Text("Badge Text") }, modifier = Modifier.fillMaxWidth())
+                        Text("Badge Scale: ${"%.1f".format(state.badgeScale)}x")
+                        Slider(value = state.badgeScale, onValueChange = { state = state.copy(badgeScale = it) }, valueRange = 0.7f..1.6f)
                     }
                     5 -> { // Filters
                         Text("Color Grading & Visual Filters", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)

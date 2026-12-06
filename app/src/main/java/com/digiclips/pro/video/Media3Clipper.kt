@@ -271,12 +271,14 @@ class Media3Clipper(private val context: Context) {
         if (!state.hookBannerEnabled && !state.captionsEnabled && !state.badgeEnabled) return null
         val overlay: TextureOverlay = object : CanvasOverlay(true) {
             private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-            private val loadedTypeface: Typeface = runCatching {
+            private val captionTypeface: Typeface = runCatching {
                 Typeface.createFromAsset(context.assets, state.captionFont.assetFile)
+            }.getOrElse { Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+            private val hookTypeface: Typeface = runCatching {
+                Typeface.createFromAsset(context.assets, state.hookFont.assetFile)
             }.getOrElse { Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
 
             private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                typeface = loadedTypeface
                 textAlign = Paint.Align.CENTER
             }
 
@@ -286,13 +288,14 @@ class Media3Clipper(private val context: Context) {
                 val h = canvas.height.toFloat()
 
                 if (state.hookBannerEnabled && state.hookText.isNotBlank()) {
-                    textPaint.textSize = w * 0.048f
+                    textPaint.typeface = hookTypeface
+                    textPaint.textSize = w * 0.048f * state.hookScale
                     textPaint.color = state.hookTextColorHex.toInt()
                     val textW = textPaint.measureText(state.hookText)
-                    val padX = w * 0.04f
-                    val padY = h * 0.014f
-                    val cx = w / 2f
-                    val cy = h * 0.14f
+                    val padX = w * 0.035f
+                    val padY = h * 0.012f
+                    val cx = (w * state.hookPosX).coerceIn(textW / 2f + padX, (w - textW / 2f - padX).coerceAtLeast(textW / 2f + padX))
+                    val cy = (h * state.hookPosY).coerceIn(textPaint.textSize + 10f, h - 30f)
                     bgPaint.color = state.hookBgColorHex.toInt()
                     val rect = RectF(cx - textW / 2f - padX, cy - textPaint.textSize, cx + textW / 2f + padX, cy + padY)
                     canvas.drawRoundRect(rect, 20f, 20f, bgPaint)
@@ -300,11 +303,12 @@ class Media3Clipper(private val context: Context) {
                 }
 
                 if (state.badgeEnabled && state.badgeText.isNotBlank()) {
-                    textPaint.textSize = w * 0.034f
+                    textPaint.typeface = hookTypeface
+                    textPaint.textSize = w * 0.034f * state.badgeScale
                     textPaint.color = Color.WHITE
                     val bw = textPaint.measureText(state.badgeText)
-                    val cx = w * 0.78f
-                    val cy = h * 0.23f
+                    val cx = (w * state.badgePosX).coerceIn(bw / 2f + 24f, (w - bw / 2f - 24f).coerceAtLeast(bw / 2f + 24f))
+                    val cy = (h * state.badgePosY).coerceIn(textPaint.textSize + 10f, h - 30f)
                     bgPaint.color = state.badgeColorHex.toInt()
                     val rect = RectF(cx - bw / 2f - 20f, cy - textPaint.textSize, cx + bw / 2f + 20f, cy + 14f)
                     canvas.drawRoundRect(rect, 14f, 14f, bgPaint)
@@ -312,18 +316,32 @@ class Media3Clipper(private val context: Context) {
                 }
 
                 if (state.captionsEnabled && cues.isNotEmpty()) {
-                    val activeCue = cues.firstOrNull { presentationTimeUs in it.startUs..it.endUs }
-                    if (activeCue != null) {
-                        val word = if (state.forceUppercase) activeCue.word.uppercase() else activeCue.word
-                        textPaint.textSize = w * 0.062f
-                        textPaint.color = state.activeWordColorHex.toInt()
-                        val cx = w / 2f
-                        val cy = h * 0.76f
-                        val tw = textPaint.measureText(word)
+                    val activeIdx = cues.indexOfFirst { presentationTimeUs in it.startUs..it.endUs }
+                    if (activeIdx >= 0) {
+                        textPaint.typeface = captionTypeface
+                        textPaint.textSize = w * 0.056f * state.captionScale
+                        // Group 3 words at a time and highlight the active word in activeWordColorHex
+                        val groupStart = (activeIdx / 3) * 3
+                        val groupEnd = minOf(cues.size, groupStart + 3)
+                        val words = (groupStart until groupEnd).map { idx ->
+                            val raw = cues[idx].word
+                            (if (state.forceUppercase) raw.uppercase() else raw) to (idx == activeIdx)
+                        }
+                        val fullLine = words.joinToString(" ") { it.first }
+                        val totalW = textPaint.measureText(fullLine)
+                        val cy = h * state.captionPosY
                         bgPaint.color = state.captionBgColorHex.toInt()
-                        val rect = RectF(cx - tw / 2f - 28f, cy - textPaint.textSize, cx + tw / 2f + 28f, cy + 22f)
-                        canvas.drawRoundRect(rect, 18f, 18f, bgPaint)
-                        canvas.drawText(word, cx, cy, textPaint)
+                        val boxRect = RectF(w / 2f - totalW / 2f - 28f, cy - textPaint.textSize - 6f, w / 2f + totalW / 2f + 28f, cy + 20f)
+                        canvas.drawRoundRect(boxRect, 18f, 18f, bgPaint)
+
+                        textPaint.textAlign = Paint.Align.LEFT
+                        var cursorX = w / 2f - totalW / 2f
+                        words.forEach { (wd, isActive) ->
+                            textPaint.color = if (isActive) state.activeWordColorHex.toInt() else state.inactiveWordColorHex.toInt()
+                            canvas.drawText(wd, cursorX, cy, textPaint)
+                            cursorX += textPaint.measureText("$wd ")
+                        }
+                        textPaint.textAlign = Paint.Align.CENTER
                     }
                 }
             }
