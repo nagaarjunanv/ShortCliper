@@ -83,7 +83,7 @@ class SherpaTranscriber(
             while (pos < samples16k.size) {
                 val end = minOf(samples16k.size, pos + chunkSamples)
                 if (end - pos > 8000) {
-                    cues += decodeSegmentToWords(recognizer, samples16k.copyOfRange(pos, end), pos)
+                    cues += decodeSegmentToWords(recognizer, samples16k.copyOfRange(pos, end), pos.toLong())
                 }
                 pos = end
             }
@@ -97,7 +97,7 @@ class SherpaTranscriber(
     private fun decodeSegmentToWords(
         recognizer: OfflineRecognizer,
         segSamples: FloatArray,
-        startSampleIdx: Int
+        startSampleIdx: Long
     ): List<WordCue> {
         if (segSamples.isEmpty()) return emptyList()
         val stream = recognizer.createStream()
