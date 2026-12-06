@@ -1,7 +1,9 @@
 package com.digiclips.pro.ui
 
+import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -23,24 +25,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.chaquo.python.Python
-import com.digiclips.pro.ai.QwenViralBrain
 import com.digiclips.pro.audio.AudioDecoder
 import com.digiclips.pro.audio.SherpaTranscriber
 import com.digiclips.pro.editor.*
 import com.digiclips.pro.history.HistoryRepository
 import com.digiclips.pro.history.PipelineRunRecord
-import com.digiclips.pro.history.StageStatusLog
 import com.digiclips.pro.models.ModelCatalog
 import com.digiclips.pro.models.ModelStorageManager
 import com.digiclips.pro.models.ModelTier
+import com.digiclips.pro.service.ClipPipelineService
 import com.digiclips.pro.video.Media3Clipper
 import com.digiclips.pro.video.WordCue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 
 enum class Screen { HOME, MODELS, PIPELINE, RESULTS, HISTORY, EDITOR }
@@ -64,13 +62,14 @@ class MainActivity : ComponentActivity() {
         val storage = ModelStorageManager(applicationContext)
         val clipper = Media3Clipper(applicationContext)
         val historyRepo = HistoryRepository(applicationContext)
-        val brain = QwenViralBrain(applicationContext)
 
         setContent {
             MaterialTheme {
                 val context = LocalContext.current
                 val scope = rememberCoroutineScope()
-                var screen by remember { mutableStateOf(Screen.HOME) }
+                val pipelineState by ClipPipelineService.state.collectAsState()
+
+                var screen by remember { mutableStateOf(if (pipelineState.isRunning) Screen.PIPELINE else Screen.HOME) }
                 var genConfig by remember { mutableStateOf(GenerationConfig()) }
                 var editorState by remember { mutableStateOf(ClipEditorState()) }
                 var cues by remember { mutableStateOf<List<WordCue>>(emptyList()) }
@@ -79,9 +78,24 @@ class MainActivity : ComponentActivity() {
                 var isExporting by remember { mutableStateOf(false) }
                 var isTranscribing by remember { mutableStateOf(false) }
                 var editorStatus by remember { mutableStateOf("") }
-                var pipelineStage by remember { mutableIntStateOf(1) }
-                var pipelineMsg by remember { mutableStateOf("Starting...") }
+                var homeError by remember { mutableStateOf("") }
                 var showMissingModelsDialog by remember { mutableStateOf<String?>(null) }
+
+                // Observe background ForegroundService completion
+                LaunchedEffect(pipelineState.finished, pipelineState.error) {
+                    if (pipelineState.finished && screen == Screen.PIPELINE) {
+                        if (pipelineState.error != null) {
+                            homeError = pipelineState.error!!
+                            screen = Screen.HOME
+                        } else {
+                            renderedClips = pipelineState.completedClips
+                            cues = pipelineState.completedCues
+                            historyRuns = historyRepo.loadAll()
+                            screen = Screen.RESULTS
+                        }
+                        ClipPipelineService.resetState()
+                    }
+                }
 
                 BackHandler(enabled = screen != Screen.HOME) {
                     when (screen) {
@@ -127,261 +141,40 @@ class MainActivity : ComponentActivity() {
                     return true
                 }
 
-                fun runFourStepPipeline(
-                    uri: Uri,
-                    sourceLabel: String,
-                    durationMs: Long,
-                    heatmapWindows: List<Pair<Long, Long>> = emptyList()
-                ) {
+                fun startBackgroundPipeline(uri: Uri?, youtubeUrl: String?, label: String, durMs: Long) {
                     if (!verifyRequiredModels()) return
-                    screen = Screen.PIPELINE
-                    pipelineStage = 1
-                    pipelineMsg = "1/4: Importing video (${durationMs / 1000}s) & scanning audio..."
-                    cues = emptyList()
-                    renderedClips = emptyList()
+                    homeError = ""
+                    ClipPipelineService.resetState()
+                    ClipPipelineService.pendingUri = uri
+                    ClipPipelineService.pendingYoutubeUrl = youtubeUrl
+                    ClipPipelineService.pendingLabel = label
+                    ClipPipelineService.pendingDurationMs = durMs
+                    ClipPipelineService.pendingConfig = genConfig
 
-                    scope.launch {
-                        val stageLogs = mutableListOf<StageStatusLog>()
-                        val dir = storage.modelsDir
-                        val clipMs = genConfig.clipDurationSec * 1000L
-
-                        var pcmSamples = FloatArray(0)
-                        val step1Res = withContext(Dispatchers.IO) {
-                            runCatching {
-                                pcmSamples = AudioDecoder.decodeTo16kMonoFloat(
-                                    context, uri, 0L, minOf(durationMs, 10 * 60_000L)
-                                )
-                            }
-                        }
-                        if (step1Res.isSuccess && pcmSamples.isNotEmpty()) {
-                            stageLogs += StageStatusLog("1. Import & Pre-Filter", true, "Decoded ${pcmSamples.size / 16000}s audio (${durationMs / 1000}s video)")
-                        } else {
-                            stageLogs += StageStatusLog("1. Import & Pre-Filter", false, step1Res.exceptionOrNull()?.message ?: "No audio track found")
-                        }
-
-                        pipelineStage = 2
-                        pipelineMsg = "2/4: Running Silero VAD + Whisper INT8..."
-                        var allCues: List<WordCue> = emptyList()
-                        val step2Res = withContext(Dispatchers.IO) {
-                            runCatching {
-                                val transcriber = SherpaTranscriber(
-                                    vadModelPath = File(dir, "silero_vad.onnx").absolutePath,
-                                    whisperEncoderPath = File(dir, "tiny-encoder.int8.onnx").absolutePath,
-                                    whisperDecoderPath = File(dir, "tiny-decoder.int8.onnx").absolutePath,
-                                    whisperTokensPath = File(dir, "tiny-tokens.txt").absolutePath
-                                )
-                                transcriber.transcribeToWordCues(pcmSamples, genConfig.captionLanguage.whisperCode)
-                            }
-                        }
-                        step2Res.onSuccess {
-                            allCues = it
-                            stageLogs += StageStatusLog("2. Transcribe Audio", it.isNotEmpty(), "Extracted ${it.size} word cues")
-                        }.onFailure {
-                            stageLogs += StageStatusLog("2. Transcribe Audio", false, it.message ?: "Transcription failed")
-                        }
-                        cues = allCues
-
-                        pipelineStage = 3
-                        pipelineMsg = "3/4: Qwen 3 reasoning & picking top ${genConfig.numClips} moments..."
-                        val activeId = storage.getActiveModelId()!!
-                        val llmModel = ModelCatalog.models.first { it.id == activeId }
-                        val candidates = mutableListOf<GeneratedClipCandidate>()
-
-                        val step3Res = withContext(Dispatchers.IO) {
-                            runCatching {
-                                val chunkLines = StringBuilder()
-                                if (allCues.isNotEmpty()) {
-                                    val byTenSec = allCues.groupBy { (it.startUs / 10_000_000L) * 10L }
-                                    byTenSec.entries.sortedBy { it.key }.take(24).forEach { (sec, words) ->
-                                        val line = words.joinToString(" ") { it.word }
-                                        chunkLines.append("[${sec}s-${sec + 10}s] $line\n")
-                                    }
-                                } else {
-                                    chunkLines.append("[0s-${durationMs / 1000}s] Video clip without speech transcript.")
-                                }
-
-                                brain.init(File(dir, llmModel.files.first().fileName).absolutePath)
-                                val rawReply = brain.selectViralSegments(
-                                    timestampedTranscript = chunkLines.toString(),
-                                    numClips = genConfig.numClips,
-                                    targetClipSec = genConfig.clipDurationSec,
-                                    languageHint = genConfig.captionLanguage.label
-                                )
-                                brain.close()
-
-                                val arrStart = rawReply.indexOf("[")
-                                val arrEnd = rawReply.lastIndexOf("]")
-                                val jsonArr = if (arrStart >= 0 && arrEnd > arrStart) {
-                                    JSONArray(rawReply.substring(arrStart, arrEnd + 1))
-                                } else {
-                                    error("Qwen returned non-JSON: ${rawReply.take(80)}")
-                                }
-
-                                for (i in 0 until minOf(jsonArr.length(), genConfig.numClips)) {
-                                    val o = jsonArr.getJSONObject(i)
-                                    var st = (o.optLong("start_sec", i * genConfig.clipDurationSec.toLong()) * 1000L)
-                                        .coerceIn(0L, (durationMs - 2000L).coerceAtLeast(0L))
-                                    // Prevent Clip 2 from duplicating Clip 1
-                                    if (candidates.any { kotlin.math.abs(it.editorState.startMs - st) < 5000L }) {
-                                        val zoneStep = (durationMs / genConfig.numClips.coerceAtLeast(1)).coerceAtLeast(2000L)
-                                        st = (i * zoneStep).coerceIn(0L, (durationMs - 2000L).coerceAtLeast(0L))
-                                    }
-                                    val en = (st + clipMs).coerceAtMost(durationMs).coerceAtLeast(st + 2000L).coerceAtMost(durationMs)
-                                    val hook = genConfig.customHookText.ifBlank { o.optString("hook_headline", "WAIT FOR IT! 😱🔥") }
-                                    candidates += GeneratedClipCandidate(
-                                        index = i + 1,
-                                        editorState = ClipEditorState(
-                                            sourceUriString = uri.toString(),
-                                            clipTitle = "Viral Clip #${i + 1}",
-                                            totalDurationMs = durationMs.coerceAtLeast(1000L),
-                                            windowMinMs = st,
-                                            windowMaxMs = en,
-                                            startMs = st,
-                                            endMs = en,
-                                            isVertical916 = genConfig.isVertical916,
-                                            resolution = genConfig.resolution,
-                                            hookBannerEnabled = genConfig.hookEnabled,
-                                            hookText = hook,
-                                            captionsEnabled = genConfig.captionsEnabled,
-                                            captionLanguage = genConfig.captionLanguage,
-                                            activeWordColorHex = genConfig.activeWordColorHex
-                                        ),
-                                        viralScore = o.optInt("viral_score", 85).coerceIn(50, 99),
-                                        summary = o.optString("summary", "High-energy highlight moment."),
-                                        whyViral = o.optString("why_viral", "Strong hook and emotional pacing."),
-                                        hashtags = "#Shorts #Viral #Trending #Reels"
-                                    )
-                                }
-                            }
-                        }
-
-                        if (step3Res.isSuccess && candidates.isNotEmpty()) {
-                            stageLogs += StageStatusLog("3. AI Viral Brain", true, "Qwen 3 selected ${candidates.size} peak clip(s)")
-                        } else {
-                            brain.close()
-                            val errReason = step3Res.exceptionOrNull()?.message ?: "No segments parsed"
-                            stageLogs += StageStatusLog("3. AI Viral Brain", false, "Fallback windows used ($errReason)")
-                            val fallbackWindows = if (heatmapWindows.isNotEmpty()) heatmapWindows.take(genConfig.numClips) else {
-                                val count = genConfig.numClips.coerceAtLeast(1)
-                                val step = ((durationMs - clipMs).coerceAtLeast(0L)) / count.coerceAtLeast(1)
-                                (0 until count).map { i ->
-                                    val st = (i * step).coerceIn(0L, (durationMs - 2000L).coerceAtLeast(0L))
-                                    st to (st + clipMs).coerceAtMost(durationMs)
-                                }
-                            }
-                            fallbackWindows.forEachIndexed { idx, (st, en) ->
-                                candidates += GeneratedClipCandidate(
-                                    index = idx + 1,
-                                    editorState = ClipEditorState(
-                                        sourceUriString = uri.toString(),
-                                        clipTitle = "Clip #${idx + 1}",
-                                        totalDurationMs = durationMs.coerceAtLeast(1000L),
-                                        windowMinMs = st,
-                                        windowMaxMs = en,
-                                        startMs = st,
-                                        endMs = en,
-                                        isVertical916 = genConfig.isVertical916,
-                                        resolution = genConfig.resolution,
-                                        hookBannerEnabled = genConfig.hookEnabled,
-                                        hookText = genConfig.customHookText.ifBlank { "HIGHLIGHT #${idx + 1} 🔥" },
-                                        captionsEnabled = genConfig.captionsEnabled,
-                                        captionLanguage = genConfig.captionLanguage,
-                                        activeWordColorHex = genConfig.activeWordColorHex
-                                    ),
-                                    viralScore = 78,
-                                    summary = "Selected segment ${st / 1000}s–${en / 1000}s",
-                                    whyViral = "Fallback window (Qwen error: ${errReason.take(60)})",
-                                    hashtags = "#Shorts #Viral"
-                                )
-                            }
-                        }
-
-                        pipelineStage = 4
-                        val outItems = mutableListOf<RenderedClipItem>()
-                        var renderSuccessCount = 0
-                        var lastRenderErr = ""
-                        candidates.forEachIndexed { idx, cand ->
-                            pipelineMsg = "4/4: Rendering Clip ${idx + 1}/${candidates.size} with captions..."
-                            val clipStartUs = cand.editorState.startMs * 1000L
-                            val clipEndUs = cand.editorState.endMs * 1000L
-                            val relativeCues = allCues
-                                .filter { it.startUs in clipStartUs..clipEndUs }
-                                .map { WordCue(it.word, (it.startUs - clipStartUs).coerceAtLeast(0L), (it.endUs - clipStartUs).coerceAtLeast(100_000L)) }
-
-                            val renderRes = runCatching {
-                                clipper.renderClipToCacheSuspend(uri, cand.editorState, relativeCues, idx + 1).absolutePath
-                            }
-                            renderRes.onSuccess { path ->
-                                renderSuccessCount++
-                                outItems += RenderedClipItem(cand, path)
-                            }.onFailure { err ->
-                                lastRenderErr = err.message ?: "Render error"
-                                outItems += RenderedClipItem(cand, null)
-                            }
-                        }
-                        stageLogs += StageStatusLog(
-                            "4. Clip & Caption Render",
-                            renderSuccessCount > 0,
-                            if (renderSuccessCount > 0) "Rendered $renderSuccessCount/${candidates.size} MP4 clips" else "Render failed: $lastRenderErr"
-                        )
-
-                        historyRepo.saveRun(sourceLabel, stageLogs, outItems, allCues)
-                        historyRuns = historyRepo.loadAll()
-                        renderedClips = outItems
-                        screen = Screen.RESULTS
+                    val intent = Intent(context, ClipPipelineService::class.java)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.startForegroundService(intent)
+                    } else {
+                        context.startService(intent)
                     }
+                    screen = Screen.PIPELINE
                 }
 
                 when (screen) {
                     Screen.HOME -> HomeScreen(
                         storage = storage,
                         config = genConfig,
+                        errorText = homeError,
                         onConfigChange = { genConfig = it },
                         onOpenModels = { screen = Screen.MODELS },
                         onOpenHistory = {
                             historyRuns = historyRepo.loadAll()
                             screen = Screen.HISTORY
                         },
-                        onPickLocalVideo = { uri, dur -> runFourStepPipeline(uri, "Local Video", dur) },
-                        onStartFromUrl = { url, onErr ->
-                            if (!verifyRequiredModels()) return@HomeScreen
-                            scope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        Python.getInstance()
-                                            .getModule("stream_analyzer")
-                                            .callAttr("analyze_youtube_url", url, genConfig.clipDurationSec, genConfig.numClips)
-                                            .toString()
-                                    }
-                                }
-                                res.onSuccess { jsonStr ->
-                                    val obj = JSONObject(jsonStr)
-                                    val title = obj.optString("title", "YouTube Video")
-                                    val streamUrl = obj.optString("stream_url", "")
-                                    val durMs = obj.optLong("duration_sec", 60L) * 1000L
-                                    val cands = obj.optJSONArray("candidates")
-                                    val pairs = mutableListOf<Pair<Long, Long>>()
-                                    if (cands != null) {
-                                        for (i in 0 until cands.length()) {
-                                            val item = cands.getJSONObject(i)
-                                            pairs += item.optLong("start_ms") to item.optLong("end_ms")
-                                        }
-                                    }
-                                    if (streamUrl.isNotBlank()) {
-                                        runFourStepPipeline(Uri.parse(streamUrl), title, durMs, pairs)
-                                    } else {
-                                        onErr("Could not extract playable stream URL.")
-                                    }
-                                }.onFailure {
-                                    onErr("URL error: ${it.message}")
-                                }
-                            }
-                        }
+                        onPickLocalVideo = { uri, dur -> startBackgroundPipeline(uri, null, "Local Video", dur) },
+                        onStartFromUrl = { url -> startBackgroundPipeline(null, url, "YouTube Video", 60_000L) }
                     )
-                    Screen.MODELS -> ModelManagerScreen(
-                        storage = storage,
-                        onDone = { screen = Screen.HOME }
-                    )
+                    Screen.MODELS -> ModelManagerScreen(storage = storage, onDone = { screen = Screen.HOME })
                     Screen.HISTORY -> HistoryScreen(
                         runs = historyRuns,
                         onOpenResults = { run ->
@@ -406,9 +199,13 @@ class MainActivity : ComponentActivity() {
                         onBack = { screen = Screen.HOME }
                     )
                     Screen.PIPELINE -> PipelineScreen(
-                        currentStage = pipelineStage,
-                        stageMessage = pipelineMsg,
-                        onCancel = { screen = Screen.HOME }
+                        currentStage = pipelineState.stage,
+                        stageMessage = pipelineState.message.ifBlank { "Running in background..." },
+                        onCancel = {
+                            context.stopService(Intent(context, ClipPipelineService::class.java))
+                            ClipPipelineService.resetState()
+                            screen = Screen.HOME
+                        }
                     )
                     Screen.RESULTS -> ResultsScreen(
                         clips = renderedClips,
@@ -496,15 +293,15 @@ class MainActivity : ComponentActivity() {
 fun HomeScreen(
     storage: ModelStorageManager,
     config: GenerationConfig,
+    errorText: String,
     onConfigChange: (GenerationConfig) -> Unit,
     onOpenModels: () -> Unit,
     onOpenHistory: () -> Unit,
     onPickLocalVideo: (Uri, Long) -> Unit,
-    onStartFromUrl: (String, (String) -> Unit) -> Unit
+    onStartFromUrl: (String) -> Unit
 ) {
     val context = LocalContext.current
     var videoUrl by remember { mutableStateOf("") }
-    var statusText by remember { mutableStateOf("") }
     val activeModel = storage.getActiveModelId() ?: "None (Tap Model Manager)"
 
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -679,8 +476,7 @@ fun HomeScreen(
             Button(
                 onClick = {
                     if (videoUrl.isNotBlank()) {
-                        statusText = "Analyzing URL with yt-dlp..."
-                        onStartFromUrl(videoUrl) { err -> statusText = err }
+                        onStartFromUrl(videoUrl)
                     } else {
                         videoPicker.launch("video/*")
                     }
@@ -692,8 +488,8 @@ fun HomeScreen(
                 Text("Generate ${config.numClips} Viral Clip(s) (${config.clipDurationSec}s)", fontWeight = FontWeight.Bold)
             }
 
-            if (statusText.isNotBlank()) {
-                Text(statusText, style = MaterialTheme.typography.bodySmall, color = Color(0xFFDC2626))
+            if (errorText.isNotBlank()) {
+                Text(errorText, style = MaterialTheme.typography.bodySmall, color = Color(0xFFDC2626))
             }
         }
     }

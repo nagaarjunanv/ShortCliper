@@ -14,16 +14,10 @@ class QwenViralBrain(private val context: Context) {
     suspend fun init(modelPath: String) = withContext(Dispatchers.IO) {
         engine?.close()
         val cachePath = context.cacheDir.absolutePath
-        val gpuResult = runCatching {
-            val e = Engine(EngineConfig(modelPath = modelPath, backend = Backend.GPU(), cacheDir = cachePath))
-            e.initialize()
-            e
-        }
-        engine = gpuResult.getOrElse {
-            val cpuEngine = Engine(EngineConfig(modelPath = modelPath, backend = Backend.CPU(), cacheDir = cachePath))
-            cpuEngine.initialize()
-            cpuEngine
-        }
+        // Use CPU backend by default to avoid native OpenCL driver SIGABRT crashes on mobile GPUs
+        val cpuEngine = Engine(EngineConfig(modelPath = modelPath, backend = Backend.CPU(), cacheDir = cachePath))
+        cpuEngine.initialize()
+        engine = cpuEngine
     }
 
     suspend fun selectViralSegments(
@@ -36,9 +30,8 @@ class QwenViralBrain(private val context: Context) {
             val activeEngine = engine ?: error("No active Qwen 3 model loaded")
             val prompt = """
                 /no_think
-                You are a viral short-form video editor.
                 Pick $numClips DISTINCT non-overlapping moments (each ~${targetClipSec}s) from this $languageHint transcript.
-                Return ONLY a JSON array, no explanation:
+                Return ONLY a JSON array:
                 [{"start_sec": 0, "end_sec": $targetClipSec, "hook_headline": "SHORT EMOJI HOOK", "viral_score": 88, "summary": "1-sentence summary", "why_viral": "Why it hooks viewers"}]
 
                 Transcript:
