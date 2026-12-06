@@ -37,7 +37,7 @@ class QwenViralBrain {
                 sb.append(chunk.toString())
             }
         }
-        sb.toString()
+        sb.toString().replace(Regex("<think>[\\s\\S]*?</think>"), "").trim()
     }
 
     fun close() {
