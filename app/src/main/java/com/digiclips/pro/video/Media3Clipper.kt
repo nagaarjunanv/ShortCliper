@@ -43,6 +43,7 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import com.digiclips.pro.editor.CanvasLayoutMode
+import com.digiclips.pro.editor.CaptionAnimation
 import com.digiclips.pro.editor.ClipEditorState
 import com.digiclips.pro.editor.FacecamCorner
 import com.digiclips.pro.editor.VideoFilterPreset
@@ -319,28 +320,35 @@ class Media3Clipper(private val context: Context) {
                     val activeIdx = cues.indexOfFirst { presentationTimeUs in it.startUs..it.endUs }
                     if (activeIdx >= 0) {
                         textPaint.typeface = captionTypeface
-                        textPaint.textSize = w * 0.056f * state.captionScale
-                        // Group 3 words at a time and highlight the active word in activeWordColorHex
+                        val baseSize = w * 0.056f * state.captionScale
+                        val cy = h * state.captionPosY
                         val groupStart = (activeIdx / 3) * 3
-                        val groupEnd = minOf(cues.size, groupStart + 3)
-                        val words = (groupStart until groupEnd).map { idx ->
+                        val groupEnd = when (state.captionAnimation) {
+                            CaptionAnimation.ONE_BY_ONE -> activeIdx + 1
+                            CaptionAnimation.WORD_BUILD_UP -> activeIdx + 1
+                            else -> minOf(cues.size, groupStart + 3)
+                        }
+                        val sliceStart = if (state.captionAnimation == CaptionAnimation.ONE_BY_ONE) activeIdx else groupStart
+                        val words = (sliceStart until groupEnd).map { idx ->
                             val raw = cues[idx].word
                             (if (state.forceUppercase) raw.uppercase() else raw) to (idx == activeIdx)
                         }
+                        textPaint.textSize = baseSize
                         val fullLine = words.joinToString(" ") { it.first }
-                        val totalW = textPaint.measureText(fullLine)
-                        val cy = h * state.captionPosY
+                        val totalW = textPaint.measureText(fullLine) * if (state.captionAnimation == CaptionAnimation.POP_BOUNCE) 1.08f else 1.0f
                         bgPaint.color = state.captionBgColorHex.toInt()
-                        val boxRect = RectF(w / 2f - totalW / 2f - 28f, cy - textPaint.textSize - 6f, w / 2f + totalW / 2f + 28f, cy + 20f)
+                        val boxRect = RectF(w / 2f - totalW / 2f - 28f, cy - baseSize * 1.15f, w / 2f + totalW / 2f + 28f, cy + 22f)
                         canvas.drawRoundRect(boxRect, 18f, 18f, bgPaint)
 
                         textPaint.textAlign = Paint.Align.LEFT
                         var cursorX = w / 2f - totalW / 2f
                         words.forEach { (wd, isActive) ->
+                            textPaint.textSize = if (isActive && state.captionAnimation == CaptionAnimation.POP_BOUNCE) baseSize * 1.18f else baseSize
                             textPaint.color = if (isActive) state.activeWordColorHex.toInt() else state.inactiveWordColorHex.toInt()
                             canvas.drawText(wd, cursorX, cy, textPaint)
                             cursorX += textPaint.measureText("$wd ")
                         }
+                        textPaint.textSize = baseSize
                         textPaint.textAlign = Paint.Align.CENTER
                     }
                 }

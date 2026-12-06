@@ -37,6 +37,7 @@ data class RenderedClipItem(
 fun ResultsScreen(
     clips: List<RenderedClipItem>,
     onSaveToGallery: (RenderedClipItem) -> String,
+    onExportSrt: (RenderedClipItem) -> String,
     onEditInStudio: (RenderedClipItem) -> Unit,
     onOpenHistory: () -> Unit,
     onBackHome: () -> Unit
@@ -171,6 +172,14 @@ fun ResultsScreen(
                 modifier = Modifier.fillMaxWidth().height(50.dp)
             ) {
                 Text("Save to Gallery", fontWeight = FontWeight.Bold)
+            }
+
+            OutlinedButton(
+                onClick = { savedMsg = onExportSrt(active) },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Export .SRT Subtitles")
             }
 
             Button(

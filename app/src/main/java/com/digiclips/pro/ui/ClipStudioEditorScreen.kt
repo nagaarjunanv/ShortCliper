@@ -2,7 +2,11 @@ package com.digiclips.pro.ui
 
 import android.graphics.Typeface
 import android.net.Uri
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -334,6 +338,54 @@ fun ClipStudioEditorScreen(
                 }
             }
 
+            // Visual Green Waveform + Orange Word-Block Timeline Scrubber
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .background(Color(0xFF0F172A))
+                    .pointerInput(state.startMs, state.endMs) {
+                        detectDragGestures { change, _ ->
+                            change.consume()
+                            val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                            val targetMs = state.startMs + ((state.endMs - state.startMs) * frac).toLong()
+                            exoPlayer.seekTo(targetMs)
+                        }
+                    }
+            ) {
+                val w = size.width
+                val h = size.height
+                val barCount = 64
+                val barW = w / barCount
+                for (i in 0 until barCount) {
+                    val amp = 0.25f + 0.65f * kotlin.math.abs(kotlin.math.sin(i * 0.65f + 0.3f))
+                    val bh = (h * 0.48f) * amp
+                    drawLine(
+                        color = Color(0xFF34D399),
+                        start = Offset(i * barW + barW / 2f, h * 0.28f - bh / 2f),
+                        end = Offset(i * barW + barW / 2f, h * 0.28f + bh / 2f),
+                        strokeWidth = 2.5f
+                    )
+                }
+                // Orange synced word cue blocks
+                val spanUs = ((state.endMs - state.startMs).coerceAtLeast(1000L)) * 1000L
+                val startUs = state.startMs * 1000L
+                editableCues.filter { it.startUs in startUs..(state.endMs * 1000L) }.take(40).forEach { c ->
+                    val x0 = ((c.startUs - startUs).toFloat() / spanUs) * w
+                    val bw = (((c.endUs - c.startUs).toFloat() / spanUs) * w).coerceAtLeast(8f)
+                    drawRoundRect(
+                        color = Color(0xFFF59E0B),
+                        topLeft = Offset(x0, h * 0.60f),
+                        size = Size(bw.coerceAtMost(w - x0), h * 0.28f),
+                        cornerRadius = CornerRadius(4f, 4f)
+                    )
+                }
+                // Live Playhead
+                val playFrac = ((currentPosMs - state.startMs).toFloat() / (state.endMs - state.startMs).coerceAtLeast(1L)).coerceIn(0f, 1f)
+                val px = playFrac * w
+                drawLine(color = Color.White, start = Offset(px, 0f), end = Offset(px, h), strokeWidth = 3f)
+            }
+
             ScrollableTabRow(selectedTabIndex = selectedTab) {
                 tabs.forEachIndexed { index, title ->
                     Tab(selected = selectedTab == index, onClick = { selectedTab = index }, text = { Text(title) })
@@ -501,6 +553,17 @@ fun ClipStudioEditorScreen(
                         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CaptionFont.entries.forEach { font ->
                                 FilterChip(selected = state.captionFont == font, onClick = { state = state.copy(captionFont = font) }, label = { Text(font.label) })
+                            }
+                        }
+
+                        Text("Caption Animation", style = MaterialTheme.typography.titleSmall)
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CaptionAnimation.entries.forEach { anim ->
+                                FilterChip(
+                                    selected = state.captionAnimation == anim,
+                                    onClick = { state = state.copy(captionAnimation = anim) },
+                                    label = { Text(anim.label) }
+                                )
                             }
                         }
 

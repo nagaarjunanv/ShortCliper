@@ -66,7 +66,8 @@ class MainActivity : ComponentActivity() {
         val historyRepo = HistoryRepository(applicationContext)
 
         setContent {
-            MaterialTheme {
+            var isDarkStudio by remember { mutableStateOf(false) }
+            MaterialTheme(colorScheme = if (isDarkStudio) darkColorScheme(primary = Color(0xFF818CF8)) else lightColorScheme(primary = Color(0xFF4F46E5))) {
                 val context = LocalContext.current
                 val scope = rememberCoroutineScope()
                 val pipelineState by ClipPipelineService.state.collectAsState()
@@ -171,6 +172,8 @@ class MainActivity : ComponentActivity() {
                         errorText = homeError,
                         onConfigChange = { genConfig = it },
                         onOpenModels = { screen = Screen.MODELS },
+                        isDarkStudio = isDarkStudio,
+                        onToggleTheme = { isDarkStudio = !isDarkStudio },
                         onOpenHistory = {
                             historyRuns = historyRepo.loadAll()
                             screen = Screen.HISTORY
@@ -217,11 +220,39 @@ class MainActivity : ComponentActivity() {
                             val f = item.renderedFilePath?.let { File(it) }
                             if (f != null && f.exists()) clipper.saveExistingFileToMovies(f) else "Not rendered"
                         },
+                        onExportSrt = { item ->
+                            val stUs = item.candidate.editorState.startMs * 1000L
+                            val enUs = item.candidate.editorState.endMs * 1000L
+                            val rel = cues.filter { it.startUs in stUs..enUs }
+                                .map { WordCue(it.word, (it.startUs - stUs).coerceAtLeast(0L), (it.endUs - stUs).coerceAtLeast(100_000L)) }
+                            if (rel.isEmpty()) {
+                                "No captions to export."
+                            } else {
+                                fun fmt(us: Long): String {
+                                    val ms = us / 1000L
+                                    val h = ms / 3600000L
+                                    val m = (ms % 3600000L) / 60000L
+                                    val s = (ms % 60000L) / 1000L
+                                    val r = ms % 1000L
+                                    return "%02d:%02d:%02d,%03d".format(h, m, s, r)
+                                }
+                                val sb = StringBuilder()
+                                rel.forEachIndexed { i, c ->
+                                    sb.append("${i + 1}\n${fmt(c.startUs)} --> ${fmt(c.endUs)}\n${c.word}\n\n")
+                                }
+                                val outDir = File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS), "DigiClipsPro").apply { mkdirs() }
+                                val f = File(outDir, "Clip_${item.candidate.index}_${System.currentTimeMillis()}.srt")
+                                f.writeText(sb.toString())
+                                "Exported .SRT: ${f.name}"
+                            }
+                        },
                         onEditInStudio = { item ->
                             editorState = item.candidate.editorState
                             editorStatus = ""
                             screen = Screen.EDITOR
                         },
+                        isDarkStudio = isDarkStudio,
+                        onToggleTheme = { isDarkStudio = !isDarkStudio },
                         onOpenHistory = {
                             historyRuns = historyRepo.loadAll()
                             screen = Screen.HISTORY
@@ -304,6 +335,8 @@ fun HomeScreen(
     config: GenerationConfig,
     errorText: String,
     onConfigChange: (GenerationConfig) -> Unit,
+    isDarkStudio: Boolean,
+    onToggleTheme: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenHistory: () -> Unit,
     onPickLocalVideo: (Uri, Long) -> Unit,
@@ -332,6 +365,9 @@ fun HomeScreen(
             TopAppBar(
                 title = { Text("DigiClips Pro", fontWeight = FontWeight.Bold) },
                 actions = {
+                    TextButton(onClick = onToggleTheme) {
+                        Text(if (isDarkStudio) "Light" else "Dark", fontWeight = FontWeight.SemiBold)
+                    }
                     TextButton(onClick = onOpenHistory) {
                         Text("History", fontWeight = FontWeight.Bold, color = Color(0xFF4F46E5))
                     }
