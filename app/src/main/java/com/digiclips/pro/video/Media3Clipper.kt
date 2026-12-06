@@ -65,7 +65,7 @@ class Media3Clipper(private val context: Context) {
                     .build()
             )
             .build()
-        val fx = listOf(Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT)) + listOfNotNull(buildOverlayEffect(state))
+        val fx = listOf(Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT)) + listOfNotNull(buildOverlayEffect(state, cues))
         val item = EditedMediaItem.Builder(baseClip).setEffects(Effects(emptyList(), fx)).build()
         val comp = Composition.Builder(EditedMediaItemSequence.Builder(item).build()).build()
 
@@ -122,7 +122,7 @@ class Media3Clipper(private val context: Context) {
             audioProcessors += SonicAudioProcessor().apply { setSpeed(state.playbackSpeed) }
         }
 
-        val captionOverlay = buildOverlayEffect(state)
+        val captionOverlay = buildOverlayEffect(state, cues)
         val clipDurationMs = ((state.endMs - state.startMs) / state.playbackSpeed).toLong().coerceAtLeast(1000L)
 
         val transformer = Transformer.Builder(context)
@@ -275,7 +275,7 @@ class Media3Clipper(private val context: Context) {
         return f
     }
 
-    private fun buildOverlayEffect(state: ClipEditorState): OverlayEffect? {
+    private fun buildOverlayEffect(state: ClipEditorState, cues: List<WordCue>): OverlayEffect? {
         if (!state.hookBannerEnabled && !state.captionsEnabled) return null
         val overlay: TextureOverlay = object : CanvasOverlay(true) {
             private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -305,6 +305,22 @@ class Media3Clipper(private val context: Context) {
                     val rect = RectF(cx - textW / 2f - padX, cy - textPaint.textSize, cx + textW / 2f + padX, cy + padY)
                     canvas.drawRoundRect(rect, 20f, 20f, bgPaint)
                     canvas.drawText(state.hookText, cx, cy, textPaint)
+                }
+
+                if (state.captionsEnabled && cues.isNotEmpty()) {
+                    val activeCue = cues.firstOrNull { presentationTimeUs in it.startUs..it.endUs }
+                    if (activeCue != null) {
+                        val word = if (state.forceUppercase) activeCue.word.uppercase() else activeCue.word
+                        textPaint.textSize = w * 0.062f
+                        textPaint.color = state.activeWordColorHex.toInt()
+                        val cx = w / 2f
+                        val cy = h * 0.76f
+                        val tw = textPaint.measureText(word)
+                        bgPaint.color = state.captionBgColorHex.toInt()
+                        val rect = RectF(cx - tw / 2f - 28f, cy - textPaint.textSize, cx + tw / 2f + 28f, cy + 22f)
+                        canvas.drawRoundRect(rect, 18f, 18f, bgPaint)
+                        canvas.drawText(word, cx, cy, textPaint)
+                    }
                 }
             }
         }
