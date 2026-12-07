@@ -30,9 +30,15 @@ jobs:
           echo "4c766e2e74c9d33d595338c21fe3b305c73ba45d47e96a235675c33142a2ec50  app/libs/sherpa-onnx-2.0.3.aar" | sha256sum -c -
 
       - name: Decode Release Keystore from Secrets (if configured)
-        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > app/release.keystore
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > app/release.keystore
+            echo "DIGICLIPS_KEYSTORE_PATH=release.keystore" >> "$GITHUB_ENV"
+          else
+            echo "No KEYSTORE_BASE64 secret set; building debug + unsigned release APK."
+          fi
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -44,7 +50,6 @@ jobs:
 
       - name: Build Debug & Release APKs
         env:
-          DIGICLIPS_KEYSTORE_PATH: ${{ secrets.KEYSTORE_BASE64 != '' && 'release.keystore' || '' }}
           DIGICLIPS_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           DIGICLIPS_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           DIGICLIPS_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
