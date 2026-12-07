@@ -144,9 +144,8 @@ class Media3Clipper(private val context: Context) {
         return when {
             state.isVertical916 && state.layoutMode == CanvasLayoutMode.BLUR_BG -> {
                 val bgEffects = speedAndFilterEffects + listOf(
-                    Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP),
-                    GaussianBlur(state.blurRadius.coerceIn(1f, 25f))
-                )
+                    Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
+                ) + if (state.blurRadius <= 0f) emptyList() else listOf(GaussianBlur(state.blurRadius.coerceIn(1f, 25f)))
                 val bgItem = EditedMediaItem.Builder(baseClip)
                     .setRemoveAudio(true)
                     .setEffects(Effects(emptyList(), bgEffects))
@@ -292,15 +291,37 @@ class Media3Clipper(private val context: Context) {
                     textPaint.typeface = hookTypeface
                     textPaint.textSize = w * 0.048f * state.hookScale
                     textPaint.color = state.hookTextColorHex.toInt()
-                    val textW = textPaint.measureText(state.hookText)
                     val padX = w * 0.035f
                     val padY = h * 0.012f
+                    val maxTextW = w * 0.84f
+                    val hookLines = mutableListOf<String>()
+                    var remaining = state.hookText.trim()
+                    while (remaining.isNotEmpty()) {
+                        val count = textPaint.breakText(remaining, true, maxTextW, null)
+                        if (count <= 0) break
+                        var take = count.coerceAtMost(remaining.length)
+                        if (take < remaining.length) {
+                            val boundary = remaining.substring(0, take).lastIndexOf(' ')
+                            if (boundary > 0) take = boundary
+                        }
+                        hookLines += remaining.substring(0, take).trim()
+                        remaining = remaining.substring(take).trimStart()
+                    }
+                    if (hookLines.isEmpty()) hookLines += state.hookText.take(40)
+                    val lineWidths = hookLines.map { textPaint.measureText(it) }
+                    val textW = (lineWidths.maxOrNull() ?: 0f).coerceAtMost(maxTextW)
+                    val lineH = textPaint.textSize * 1.12f
+                    val blockH = lineH * hookLines.size
                     val cx = (w * state.hookPosX).coerceIn(textW / 2f + padX, (w - textW / 2f - padX).coerceAtLeast(textW / 2f + padX))
-                    val cy = (h * state.hookPosY).coerceIn(textPaint.textSize + 10f, h - 30f)
-                    bgPaint.color = state.hookBgColorHex.toInt()
-                    val rect = RectF(cx - textW / 2f - padX, cy - textPaint.textSize, cx + textW / 2f + padX, cy + padY)
-                    canvas.drawRoundRect(rect, 20f, 20f, bgPaint)
-                    canvas.drawText(state.hookText, cx, cy, textPaint)
+                    val cy = (h * state.hookPosY).coerceIn(blockH + 10f, h - 20f)
+                    if (state.showHookBackground) {
+                        bgPaint.color = state.hookBgColorHex.toInt()
+                        val rect = RectF(cx - textW / 2f - padX, cy - blockH, cx + textW / 2f + padX, cy + padY)
+                        canvas.drawRoundRect(rect, 20f, 20f, bgPaint)
+                    }
+                    hookLines.forEachIndexed { index, line ->
+                        canvas.drawText(line, cx, cy - (hookLines.lastIndex - index) * lineH, textPaint)
+                    }
                 }
 
                 if (state.badgeEnabled && state.badgeText.isNotBlank()) {
@@ -344,6 +365,13 @@ class Media3Clipper(private val context: Context) {
                             totalW = textPaint.measureText(fullLine)
                         }
                         val safeCy = cy.coerceIn(h * 0.14f, h * 0.82f)
+                        val activeCue = cues[activeIdx]
+                        val cueDuration = (activeCue.endUs - activeCue.startUs).coerceAtLeast(1L)
+                        val cueProgress = ((presentationTimeUs - activeCue.startUs).toFloat() / cueDuration).coerceIn(0f, 1f)
+                        val pulse = 1f + 0.08f * kotlin.math.sin(cueProgress * Math.PI).toFloat()
+                        val animatedBaseline = if (state.captionAnimation == CaptionAnimation.SLIDE_UP) {
+                            safeCy + (1f - cueProgress) * fittedSize * 0.28f
+                        } else safeCy
 
                         if (state.showCaptionBackground) {
                             bgPaint.color = state.captionBgColorHex.toInt()
@@ -366,12 +394,22 @@ class Media3Clipper(private val context: Context) {
                         textPaint.textAlign = Paint.Align.LEFT
                         var cursorX = (w / 2f - totalW / 2f).coerceAtLeast(w * 0.08f)
                         words.forEach { (wd, isActive) ->
-                            val sz = if (isActive && state.captionAnimation == CaptionAnimation.POP_BOUNCE) fittedSize * 1.15f else fittedSize
+                            val sz = when {
+                                isActive && state.captionAnimation == CaptionAnimation.POP_BOUNCE -> fittedSize * 1.15f
+                                isActive && state.captionAnimation == CaptionAnimation.NEON_PULSE -> fittedSize * pulse
+                                else -> fittedSize
+                            }
                             textPaint.textSize = sz
                             strokePaint.textSize = sz
                             textPaint.color = if (isActive) state.activeWordColorHex.toInt() else state.inactiveWordColorHex.toInt()
-                            canvas.drawText(wd, cursorX, safeCy, strokePaint)
-                            canvas.drawText(wd, cursorX, safeCy, textPaint)
+                            if (isActive && (state.captionAnimation == CaptionAnimation.KARAOKE_GLOW || state.captionAnimation == CaptionAnimation.NEON_PULSE)) {
+                                textPaint.setShadowLayer(if (state.captionAnimation == CaptionAnimation.NEON_PULSE) fittedSize * 0.42f else fittedSize * 0.28f, 0f, 0f, state.activeWordColorHex.toInt())
+                            } else {
+                                textPaint.clearShadowLayer()
+                            }
+                            canvas.drawText(wd, cursorX, animatedBaseline, strokePaint)
+                            canvas.drawText(wd, cursorX, animatedBaseline, textPaint)
+                            textPaint.clearShadowLayer()
                             cursorX += textPaint.measureText("$wd ")
                         }
                         textPaint.textSize = baseSize

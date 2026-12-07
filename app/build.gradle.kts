@@ -13,8 +13,8 @@ android {
         applicationId = "com.digiclips.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "20.1.0-hotfix"
+        versionCode = 22
+        versionName = "20.1.1-hotfix2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -107,5 +107,4 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240303")
 }

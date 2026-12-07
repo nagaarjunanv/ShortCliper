@@ -74,6 +74,7 @@ data class ClipEditorState(
     val hookText: String = "WAIT FOR THE END! 😱🔥",
     val hookFont: CaptionFont = CaptionFont.INTER_BLACK,
     val hookBgColorHex: Long = 0xFF141414,
+    val showHookBackground: Boolean = false,
     val hookTextColorHex: Long = 0xFFFACC15,
     val hookPosX: Float = 0.5f,
     val hookPosY: Float = 0.14f,

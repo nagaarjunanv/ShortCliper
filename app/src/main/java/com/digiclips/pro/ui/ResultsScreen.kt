@@ -45,9 +45,12 @@ fun ResultsScreen(
     val context = LocalContext.current
     var selectedIdx by remember { mutableIntStateOf(0) }
     var savedMsg by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(clips.size) {
+        selectedIdx = selectedIdx.coerceIn(0, (clips.size - 1).coerceAtLeast(0))
+    }
     val active = clips.getOrNull(selectedIdx) ?: return
 
-    val previewUri = remember(active) {
+    val previewUri = remember(active.renderedFilePath, active.candidate.editorState.sourceUriString) {
         val f = active.renderedFilePath?.let { File(it) }
         if (f != null && f.exists()) Uri.fromFile(f) else Uri.parse(active.candidate.editorState.sourceUriString)
     }
@@ -132,7 +135,15 @@ fun ResultsScreen(
                 contentAlignment = Alignment.Center
             ) {
                 AndroidView(
-                    factory = { ctx -> PlayerView(ctx).apply { player = exoPlayer } },
+                    factory = { ctx -> PlayerView(ctx).apply {
+                        useController = false
+                        player = exoPlayer
+                    } },
+                    update = { view ->
+                        // Compose may retain the AndroidView while the selected clip changes.
+                        // Always detach it from the previous player and attach the current one.
+                        if (view.player !== exoPlayer) view.player = exoPlayer
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             }

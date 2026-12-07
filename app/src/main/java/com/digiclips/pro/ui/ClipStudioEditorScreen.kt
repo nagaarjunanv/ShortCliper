@@ -57,7 +57,9 @@ fun ClipStudioEditorScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    var state by remember { mutableStateOf(initialState) }
+    // A different selected clip can reuse the same source URI but have different trim bounds.
+    // Key editor state to the complete incoming clip state, not only the URI.
+    var state by remember(initialState) { mutableStateOf(initialState) }
     var editableCues by remember(cues) { mutableStateOf(cues) }
     var paragraphText by remember(cues) { mutableStateOf(cues.joinToString(" ") { it.word }) }
     var isParagraphMode by remember { mutableStateOf(true) }
@@ -190,6 +192,19 @@ fun ClipStudioEditorScreen(
                                 PlayerView(ctx).apply {
                                     player = exoPlayer
                                     useController = false
+                                    resizeMode = if (state.layoutMode == CanvasLayoutMode.FULL_CROP || state.layoutMode == CanvasLayoutMode.FACE_TRACK) {
+                                        androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    } else {
+                                        androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    }
+                                }
+                            },
+                            update = { view ->
+                                if (view.player !== exoPlayer) view.player = exoPlayer
+                                view.resizeMode = if (state.layoutMode == CanvasLayoutMode.FULL_CROP || state.layoutMode == CanvasLayoutMode.FACE_TRACK) {
+                                    androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                } else {
+                                    androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
                                 }
                             },
                             modifier = Modifier.fillMaxSize()
@@ -214,11 +229,10 @@ fun ClipStudioEditorScreen(
                                 .offset {
                                     IntOffset(
                                         ((state.hookPosX - 0.5f) * boxW).roundToInt(),
-                                        ((state.hookPosY - 0.14f) * boxH).roundToInt()
+                                        (state.hookPosY * boxH).roundToInt()
                                     )
                                 }
                                 .align(Alignment.TopCenter)
-                                .padding(top = 12.dp)
                                 .pointerInput(Unit) {
                                     detectDragGestures { change, dragAmount ->
                                         change.consume()
@@ -228,7 +242,7 @@ fun ClipStudioEditorScreen(
                                         )
                                     }
                                 }
-                                .background(Color(state.hookBgColorHex), RoundedCornerShape(5.dp))
+                                .then(if (state.showHookBackground) Modifier.background(Color(state.hookBgColorHex), RoundedCornerShape(5.dp)) else Modifier)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
@@ -277,13 +291,17 @@ fun ClipStudioEditorScreen(
                     if (state.captionsEnabled) {
                         val activeIdx = editableCues.indexOfFirst { currentPosMs * 1000L in it.startUs..it.endUs }.takeIf { it >= 0 } ?: 0
                         val captionAnnotated = if (editableCues.isNotEmpty()) {
-                            val gs = (activeIdx / 3) * 3
-                            val ge = minOf(editableCues.size, gs + 3)
+                            val groupStart = (activeIdx / 3) * 3
+                            val sliceStart = if (state.captionAnimation == CaptionAnimation.ONE_BY_ONE) activeIdx else groupStart
+                            val sliceEnd = when (state.captionAnimation) {
+                                CaptionAnimation.ONE_BY_ONE, CaptionAnimation.WORD_BUILD_UP -> activeIdx + 1
+                                else -> minOf(editableCues.size, groupStart + 3)
+                            }
                             buildAnnotatedString {
-                                for (i in gs until ge) {
+                                for (i in sliceStart until sliceEnd) {
                                     val w = if (state.forceUppercase) editableCues[i].word.uppercase() else editableCues[i].word
                                     withStyle(SpanStyle(color = if (i == activeIdx) Color(state.activeWordColorHex) else Color(state.inactiveWordColorHex))) {
-                                        append(if (i == gs) w else " $w")
+                                        append(if (i == sliceStart) w else " $w")
                                     }
                                 }
                             }
@@ -299,9 +317,9 @@ fun ClipStudioEditorScreen(
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = (10f * state.captionScale).sp,
                             modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 18.dp, start = 4.dp, end = 4.dp)
-                                .background(Color(state.captionBgColorHex), RoundedCornerShape(5.dp))
+                                .align(Alignment.TopCenter)
+                                .padding(top = maxHeight * state.captionPosY.coerceIn(0.14f, 0.82f), start = 4.dp, end = 4.dp)
+                                .then(if (state.showCaptionBackground) Modifier.background(Color(state.captionBgColorHex), RoundedCornerShape(5.dp)) else Modifier)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
@@ -455,7 +473,7 @@ fun ClipStudioEditorScreen(
                         }
                         if (state.layoutMode == CanvasLayoutMode.BLUR_BG) {
                             Text("Background Blur Intensity: ${state.blurRadius.toInt()}", style = MaterialTheme.typography.titleSmall)
-                            Slider(value = state.blurRadius, onValueChange = { state = state.copy(blurRadius = it) }, valueRange = 2f..25f)
+                            Slider(value = state.blurRadius.coerceIn(0f, 25f), onValueChange = { state = state.copy(blurRadius = it) }, valueRange = 0f..25f)
                         }
                         if (state.layoutMode == CanvasLayoutMode.FILL_BG) {
                             Text("Top & Bottom Fill Color", style = MaterialTheme.typography.titleSmall)
@@ -487,6 +505,10 @@ fun ClipStudioEditorScreen(
                             Switch(checked = state.hookBannerEnabled, onCheckedChange = { state = state.copy(hookBannerEnabled = it) })
                         }
                         OutlinedTextField(value = state.hookText, onValueChange = { state = state.copy(hookText = it) }, label = { Text("Hook Headline") }, modifier = Modifier.fillMaxWidth())
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Show background behind hook text")
+                            Switch(checked = state.showHookBackground, onCheckedChange = { state = state.copy(showHookBackground = it) })
+                        }
                         Text("Banner Color Theme", style = MaterialTheme.typography.titleSmall)
                         val hookThemes = listOf(
                             Triple("Dark Slate", 0xFF141414L, 0xFFFACC15L),
@@ -504,6 +526,8 @@ fun ClipStudioEditorScreen(
                                 )
                             }
                         }
+                        Text("Hook Vertical Position: ${(state.hookPosY * 100).toInt()}%")
+                        Slider(value = state.hookPosY.coerceIn(0.08f, 0.85f), onValueChange = { state = state.copy(hookPosY = it.coerceIn(0.08f, 0.85f)) }, valueRange = 0.08f..0.85f)
                         Text("Hook Size: ${"%.1f".format(state.hookScale)}x")
                         Slider(value = state.hookScale, onValueChange = { state = state.copy(hookScale = it) }, valueRange = 0.7f..1.6f)
                         Text("Hook Font Family", style = MaterialTheme.typography.titleSmall)
@@ -551,6 +575,8 @@ fun ClipStudioEditorScreen(
                                 )
                             }
                         }
+                        Text("Caption Vertical Position: ${(state.captionPosY * 100).toInt()}%")
+                        Slider(value = state.captionPosY.coerceIn(0.14f, 0.82f), onValueChange = { state = state.copy(captionPosY = it.coerceIn(0.14f, 0.82f)) }, valueRange = 0.14f..0.82f)
                         Text("Caption Size: ${"%.1f".format(state.captionScale)}x")
                         Slider(value = state.captionScale, onValueChange = { state = state.copy(captionScale = it) }, valueRange = 0.7f..1.5f)
                         Text("Caption Font Family", style = MaterialTheme.typography.titleSmall)
