@@ -62,6 +62,8 @@ data class ClipEditorState(
     val windowMaxMs: Long = 30_000L,
     val startMs: Long = 0L,
     val endMs: Long = 30_000L,
+    /** AI-recommended hook position in source time; independent from editable trim bounds. */
+    val hookMarkerMs: Long? = null,
     val playbackSpeed: Float = 1.0f,
     val isVertical916: Boolean = true,
     val layoutMode: CanvasLayoutMode = CanvasLayoutMode.BLUR_BG,

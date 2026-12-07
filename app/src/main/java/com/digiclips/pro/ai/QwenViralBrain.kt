@@ -25,38 +25,65 @@ class QwenViralBrain(private val context: Context) {
         timestampedTranscript: String,
         numClips: Int,
         targetClipSec: Int,
-        languageHint: String = "Tanglish/English"
+        languageHint: String = "Tanglish/English",
+        discoveryEvidence: String = "",
+        externalCaptionContext: String = ""
     ): String = withContext(llmDispatcher) {
-        val activeEngine = engine ?: error("No active Qwen 3 model loaded")
+        val activeEngine = engine ?: error("No active on-device language model loaded")
         val prompt = """
             /no_think
-            You are a senior short-form video story editor. Analyze this timestamped $languageHint transcript
-            and select up to $numClips distinct, non-overlapping highlight clips.
+            ROLE: DigiClips Pro viral highlight discovery and story-ranking editor.
+            Analyse this timestamped $languageHint transcript and return up to $numClips genuinely strong,
+            distinct clips. Your task is to find a scroll-stopping hook AND preserve enough setup and payoff
+            for the clip to make sense. A signal peak is evidence for a candidate, never proof of quality.
 
-            EDITING PRIORITIES (strict):
-            1. HOOK-FIRST: find the strongest attention-grabbing spoken line, surprising reveal, joke,
-               conflict, question, or emotional reaction. Start the clip on the beginning of that complete
-               hook phrase, not on unrelated intro, filler, or silence.
-            2. MEANINGFUL CONTEXT: include only the minimum preceding setup needed to understand the hook.
-               Do not cut away the setup if the payoff depends on it.
-            3. MEANINGFUL END: end after the complete thought, punchline, answer, reveal, or reaction has
-               landed. Never end mid-word, mid-sentence, or before the payoff. Avoid trailing silence.
-            4. STORY COHERENCE beats a fixed duration. Aim near ${targetClipSec}s, but choose a shorter or
-               longer complete moment when that is what the story needs (roughly 5-30 seconds).
-            5. Select genuine peaks, not merely loud words. Prefer surprise, humor, strong opinion,
-               emotional change, useful reveal, conflict, or a clear question-and-answer payoff.
-            6. Do not invent dialogue or events. Do not make arbitrary cuts to hit a duration target.
-            7. Use the timestamps printed in the transcript as ABSOLUTE seconds from the original video.
-               Do not reset timestamps to the beginning of this chunk.
-            8. Prefer one coherent continuous interval per candidate. If two moments are unrelated,
-               return them as separate candidates rather than joining them with a confusing jump.
+            DECISION ORDER:
+            1. STORY/PAYOFF (highest priority): identify the setup, conflict/question, reveal/punchline,
+               and whether the viewer can understand the moment without the full source.
+            2. HOOK: find the strongest complete spoken line or reveal that creates immediate curiosity.
+               It may occur later in the source. Store its timestamp separately in the reasoning, but begin
+               the selected clip early enough to preserve any essential setup.
+            3. DIALOGUE: prefer a surprising reply, witty comeback, complete joke, useful reveal, strong
+               opinion, question-answer payoff, or meaningful emotional change. Do not reward keywords alone.
+            4. CONTEXT: use supplied replay, audio, speech-activity and chapter signals only as supporting
+               evidence. Loudness, dense speech, and replay peaks do not automatically mean a good clip.
+            5. VISUALS: no visual model evidence is supplied unless explicitly included below. Never invent
+               facial expressions, gestures, reactions, scene events, or visual details from transcript text.
+            6. END: finish after the complete thought, punchline, answer, reveal, or reaction. Avoid trailing
+               silence. Never cut mid-word or before the payoff.
 
-            Return ONLY valid JSON, no markdown and no commentary:
-            [{"start_sec": 12, "end_sec": 27, "hook_headline": "SHORT TRUE HOOK", "viral_score": 91,
-              "summary": "One-line description", "why_viral": "Specific hook and payoff reason"}]
+            DURATION POLICY:
+            Aim for ${targetClipSec}s. Prefer a coherent complete moment within approximately 20–60 seconds
+            when source length permits. Do not pad with unrelated footage. If the requested duration cannot
+            be achieved without damaging the story, return the best honest duration and explain why.
 
-            If no genuinely compelling moment exists, return []. Scores must reflect the actual transcript,
-            not a desire to fill the requested count.
+            TIMESTAMP RULES:
+            - All timestamps are absolute seconds from the original source, not chunk-relative.
+            - Do not reset timestamps to zero.
+            - Respect sentence and natural pause boundaries visible in the transcript.
+            - Prefer complete phrases and punchlines over arbitrary cuts.
+            - Return separate candidates for unrelated moments; never join them into a confusing jump-cut.
+            - Do not invent timestamps, dialogue, replay values, or evidence.
+
+            RANKING (0–100):
+            story/payoff 25, hook strength 20, dialogue impact 15, context/coherence 15,
+            signal support 10, pacing 10, originality/specificity 5.
+            Penalize missing setup, confusing references, repeated information, weak/incomplete punchlines,
+            and hooks whose promised payoff is absent. If evidence is unavailable, do not pretend it exists.
+
+            OUTPUT: Return ONLY valid JSON array, no markdown:
+            [{"start_sec":12.0,"end_sec":27.0,"hook_headline":"SHORT TRUE HOOK",
+              "hook_start_sec":18.2,"viral_score":91,"summary":"One-line story summary",
+              "why_viral":"Specific hook, setup and payoff reason",
+              "confidence":0.82,"weaknesses":[]}]
+            Scores must reflect evidence, not a desire to fill the requested count. Return [] if no strong
+            moment exists. JSON must contain numeric timestamps and score, and must be parseable.
+
+            DISCOVERY SIGNALS (supporting evidence only):
+            ${discoveryEvidence.take(2200).ifBlank { "No external discovery signals supplied." }}
+
+            YOUTUBE CAPTION CONTEXT (use only to clarify words/timing; prefer current timestamped transcript):
+            ${externalCaptionContext.take(2200).ifBlank { "No external caption track available." }}
 
             TIMESTAMPED TRANSCRIPT:
             $timestampedTranscript

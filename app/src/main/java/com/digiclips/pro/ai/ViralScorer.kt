@@ -79,7 +79,7 @@ object ViralScorer {
         qwenScore: Int? = null
     ): ScoredWindow {
         val durSec = ((endMs - startMs) / 1000f).coerceAtLeast(0.1f)
-        val availableScores = mutableListOf<Int>()
+        val weightedScores = mutableListOf<Pair<Int, Float>>()
         val parts = mutableListOf<String>()
 
         // 1. Audio Energy (0..100, null if no audio bins)
@@ -92,8 +92,8 @@ object ViralScorer {
             (avgRms * 400f).toInt().coerceIn(0, 100)
         } else null
         if (energyPct != null) {
-            availableScores += energyPct
-            parts += "Audio energy: $energyPct/100"
+            weightedScores += energyPct to 0.10f
+            parts += "Audio energy: $energyPct/100 (weight 10%)"
         } else {
             parts += "Audio energy: N/A"
         }
@@ -105,32 +105,35 @@ object ViralScorer {
         if (clipCues.isNotEmpty()) {
             val wps = clipCues.size / durSec
             pacingPct = (wps * 33f).toInt().coerceIn(0, 100)
-            availableScores += pacingPct
-            parts += "Pacing (${"%.1f".format(wps)} w/s): $pacingPct/100"
+            weightedScores += pacingPct to 0.15f
+            parts += "Pacing (${"%.1f".format(wps)} w/s): $pacingPct/100 (weight 15%)"
 
             val text = clipCues.joinToString(" ") { it.word }.lowercase()
             val hookKeywords = listOf("why", "how", "what", "wait", "never", "secret", "crazy", "shocking", "bro", "machan", "dei", "enna", "super", "actually", "truth")
             val hits = hookKeywords.count { text.contains(it) } + (if (text.contains("?")) 2 else 0) + (if (text.contains("!")) 2 else 0)
             hookPct = (hits * 18).coerceIn(0, 100)
-            availableScores += hookPct
-            parts += "Hook signals: $hookPct/100"
+            weightedScores += hookPct to 0.15f
+            parts += "Lexical hook cues: $hookPct/100 (weight 15%; heuristic only)"
         } else {
             pacingPct = null
             hookPct = null
             parts += "Pacing: N/A (no transcript)"
-            parts += "Hook signals: N/A"
+            parts += "Lexical hook cues: N/A"
         }
 
-        // 3. AI Semantic Interest (0..100, null if Qwen didn't score)
+        // 3. Semantic story/hook reasoning is the primary signal. Audio energy is
+        // intentionally low-weight so loudness cannot dominate a quiet punchline.
         val aiPct: Int? = qwenScore?.coerceIn(0, 100)
         if (aiPct != null) {
-            availableScores += aiPct
-            parts += "AI interest: $aiPct/100"
+            weightedScores += aiPct to 0.60f
+            parts += "AI story/hook reasoning: $aiPct/100 (weight 60%)"
         } else {
-            parts += "AI interest: N/A"
+            parts += "AI story/hook reasoning: N/A"
         }
 
-        val total = if (availableScores.isEmpty()) 0 else (availableScores.sum() / availableScores.size).coerceIn(0, 100)
+        val totalWeight = weightedScores.sumOf { it.second.toDouble() }
+        val total = if (totalWeight <= 0.0) 0 else
+            (weightedScores.sumOf { it.first * it.second.toDouble() } / totalWeight).toInt().coerceIn(0, 100)
         return ScoredWindow(startMs, endMs, energyPct, pacingPct, hookPct, aiPct, total, parts.joinToString(" • "))
     }
 }

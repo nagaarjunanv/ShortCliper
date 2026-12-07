@@ -516,6 +516,17 @@ fun ClipStudioEditorScreen(
                         val minF = state.windowMinMs.toFloat()
                         val maxF = state.windowMaxMs.toFloat().coerceAtLeast(minF + 1000f)
                         Text("Active Range: ${"%.1f".format((state.startMs - state.windowMinMs) / 1000f)}s - ${"%.1f".format((state.endMs - state.windowMinMs) / 1000f)}s (${"%.1f".format(clipLenSec)}s)", fontWeight = FontWeight.SemiBold)
+                        state.hookMarkerMs?.let { hookMs ->
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("AI hook marker: ${"%.1f".format(hookMs / 1000f)}s", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                                TextButton(onClick = {
+                                    val target = hookMs.coerceIn(state.startMs, state.endMs)
+                                    currentPosMs = target
+                                    exoPlayer.seekTo(target)
+                                    blurBgPlayer.seekTo(target)
+                                }) { Text("Jump to hook") }
+                            }
+                        }
                         Slider(
                             value = state.startMs.toFloat().coerceIn(minF, maxF),
                             onValueChange = {

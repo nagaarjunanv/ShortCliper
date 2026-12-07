@@ -51,6 +51,7 @@ class HistoryRepository(private val context: Context) {
                         windowMaxMs = co.optLong("windowMaxMs", co.optLong("endMs", 30_000L)),
                         startMs = co.optLong("startMs", 0L),
                         endMs = co.optLong("endMs", 30_000L),
+                        hookMarkerMs = if (co.has("hookMarkerMs") && !co.isNull("hookMarkerMs")) co.optLong("hookMarkerMs") else null,
                         hookText = co.optString("hookText", "WAIT FOR IT!"),
                         isVertical916 = co.optBoolean("isVertical916", true)
                     )
@@ -129,6 +130,7 @@ class HistoryRepository(private val context: Context) {
                             put("windowMaxMs", es.windowMaxMs)
                             put("startMs", es.startMs)
                             put("endMs", es.endMs)
+                            put("hookMarkerMs", es.hookMarkerMs ?: JSONObject.NULL)
                             put("hookText", es.hookText)
                             put("isVertical916", es.isVertical916)
                             put("viralScore", item.candidate.viralScore)

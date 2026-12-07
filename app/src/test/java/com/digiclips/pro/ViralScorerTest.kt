@@ -25,4 +25,23 @@ class ViralScorerTest {
         assertEquals(0, scored.totalScore)
         assertTrue(scored.reasonBreakdown.contains("N/A"))
     }
+    @Test
+    fun semanticReasoningOutweighsRawLoudness() {
+        val cues = listOf(
+            com.digiclips.pro.video.WordCue("That", 0, 300_000),
+            com.digiclips.pro.video.WordCue("was", 300_000, 600_000),
+            com.digiclips.pro.video.WordCue("unexpected", 600_000, 1_000_000)
+        )
+        val scored = ViralScorer.scoreClipFromBins(
+            binRmsValues = FloatArray(6) { 0.20f },
+            binDurationSec = 5,
+            cues = cues,
+            startMs = 0L,
+            endMs = 30_000L,
+            qwenScore = 90
+        )
+        assertTrue(scored.totalScore >= 60)
+        assertTrue(scored.reasonBreakdown.contains("weight 60%"))
+    }
+
 }

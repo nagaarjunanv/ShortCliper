@@ -16,7 +16,7 @@ class ClipBoundarySelectorTest {
             VadSpeechInterval(60_000L, 88_000L)
         )
         val proposals = listOf(
-            RawClipProposal(11_200L, 37_100L, "Hook 1", 92, "Sum 1", "Why 1"),
+            RawClipProposal(11_200L, 37_100L, "Hook 1", 92, "Sum 1", "Why 1", 22_000L),
             RawClipProposal(12_000L, 36_000L, "Dup 1", 85, "Dup", "Overlap"),
             RawClipProposal(61_000L, 87_200L, "Hook 2", 88, "Sum 2", "Why 2")
         )
@@ -30,6 +30,7 @@ class ClipBoundarySelectorTest {
         assertEquals(2, selected.size)
         assertEquals(10_000L, selected[0].startMs)
         assertEquals(38_000L, selected[0].endMs)
+        assertEquals(22_000L, selected[0].hookStartMs)
         assertEquals(60_000L, selected[1].startMs)
         assertTrue(ClipBoundarySelector.overlapRatio(selected[0].startMs, selected[0].endMs, selected[1].startMs, selected[1].endMs) == 0.0)
     }
@@ -44,6 +45,20 @@ class ClipBoundarySelectorTest {
             maxClips = 1
         )
         assertTrue(selected.isEmpty())
+    }
+
+    @Test
+    fun dropsHookMarkerWhenItFallsOutsideRefinedClip() {
+        val proposal = RawClipProposal(10_000L, 30_000L, "Hook", 90, "Summary", "Why", 45_000L)
+        val selected = ClipBoundarySelector.refineAndSelectDistinct(
+            proposals = listOf(proposal),
+            vadIntervals = emptyList(),
+            videoDurationMs = 60_000L,
+            targetDurationMs = 20_000L,
+            maxClips = 1
+        )
+        assertEquals(1, selected.size)
+        assertEquals(null, selected.single().hookStartMs)
     }
 
 }

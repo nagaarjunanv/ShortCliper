@@ -126,6 +126,10 @@ class ClipPipelineService : Service() {
         var durationMs = job.durationMs
         var sourceLabel = job.sourceLabel
         val heatmapWindows = mutableListOf<Pair<Long, Long>>()
+        val discoverySignals = mutableListOf<HighlightSignal>()
+        var youtubeCaptionContext = ""
+        var youtubeChapterContext = ""
+        val youtubeCaptionEvents = mutableListOf<TimedCaptionEvent>()
 
         // STAGE 1: Import (YouTube download if URL)
         jobStore.updateStatus(JobStatus.RUNNING, 1)
@@ -147,11 +151,55 @@ class ClipPipelineService : Service() {
                 if (localPath.isNotBlank() && File(localPath).exists()) {
                     activeUri = Uri.fromFile(File(localPath))
                 }
-                val cands = obj.optJSONArray("candidates")
-                if (cands != null) {
-                    for (i in 0 until cands.length()) {
-                        val c = cands.getJSONObject(i)
-                        heatmapWindows += c.optLong("start_ms") to c.optLong("end_ms")
+                youtubeCaptionContext = obj.optString("transcript_script", "").take(8_000)
+                val captionEvents = obj.optJSONArray("caption_events")
+                if (captionEvents != null) {
+                    for (i in 0 until captionEvents.length()) {
+                        val event = captionEvents.optJSONObject(i) ?: continue
+                        val st = event.optLong("start_ms", -1L)
+                        val en = event.optLong("end_ms", -1L)
+                        val text = event.optString("text", "")
+                        if (st >= 0L && text.isNotBlank()) youtubeCaptionEvents += TimedCaptionEvent(st, en, text)
+                    }
+                }
+                val peaks = obj.optJSONArray("heatmap_peaks")
+                if (peaks != null) {
+                    for (i in 0 until peaks.length()) {
+                        val peak = peaks.optJSONObject(i) ?: continue
+                        val st = (peak.optDouble("start_sec", -1.0) * 1000.0).toLong()
+                        val en = (peak.optDouble("end_sec", -1.0) * 1000.0).toLong()
+                        if (st >= 0L && en > st) {
+                            discoverySignals += HighlightSignal(st, en, "replay", peak.optDouble("value", 0.0).toFloat().coerceIn(0f, 1f))
+                            heatmapWindows += st to en
+                        }
+                    }
+                }
+                val chapters = obj.optJSONArray("chapters")
+                if (chapters != null) {
+                    val chapterLines = mutableListOf<String>()
+                    for (i in 0 until chapters.length()) {
+                        val chapter = chapters.optJSONObject(i) ?: continue
+                        val st = (chapter.optDouble("start_sec", -1.0) * 1000.0).toLong()
+                        val en = (chapter.optDouble("end_sec", -1.0) * 1000.0).toLong()
+                        val title = chapter.optString("title", "").take(120)
+                        if (st >= 0L && en > st) {
+                            discoverySignals += HighlightSignal(st, en, "chapter", 0.5f, 0.7f)
+                            chapterLines += "${st / 1000}s-${en / 1000}s: $title"
+                        }
+                    }
+                    youtubeChapterContext = chapterLines.joinToString("\n").take(1200)
+                }
+                // Compatibility with older Python extractor output.
+                if (heatmapWindows.isEmpty()) {
+                    val cands = obj.optJSONArray("candidates")
+                    if (cands != null) for (i in 0 until cands.length()) {
+                        val c = cands.optJSONObject(i) ?: continue
+                        val st = c.optLong("start_ms", -1L)
+                        val en = c.optLong("end_ms", -1L)
+                        if (st >= 0L && en > st) {
+                            heatmapWindows += st to en
+                            discoverySignals += HighlightSignal(st, en, "replay", c.optDouble("heat", 0.5).toFloat().coerceIn(0f, 1f), 0.6f)
+                        }
                     }
                 }
             }.onFailure { err ->
@@ -203,33 +251,53 @@ class ClipPipelineService : Service() {
             }
         }
 
+        var usedYouTubeCaptionFallback = false
+        if (allCues.isEmpty() && youtubeCaptionEvents.isNotEmpty()) {
+            val captionResult = YouTubeCaptionCueAdapter.toWordCues(youtubeCaptionEvents)
+            allCues = captionResult.cues
+            if (vadIntervals.isEmpty()) vadIntervals = captionResult.speechIntervals
+            usedYouTubeCaptionFallback = allCues.isNotEmpty()
+        }
+
         if (streamRes.isSuccess && energySummary.totalDecodedSec > 0) {
             stageLogs += StageStatusLog("1. Import & Audio Scan", true, "Streamed ${energySummary.totalDecodedSec}s audio in bounded 60s chunks")
-            val timingNote = if (exactTimestamps) "exact token timestamps" else "estimated VAD-segment timing"
+            val timingNote = if (exactTimestamps) "exact token timestamps" else "estimated VAD/subtitle-segment timing"
             stageLogs += StageStatusLog("2. Transcribe Audio", allCues.isNotEmpty(), "Extracted ${allCues.size} word cues ($timingNote)")
         } else {
             stageLogs += StageStatusLog("1. Import & Audio Scan", false, streamRes.exceptionOrNull()?.message ?: "Audio stream failed")
-            stageLogs += StageStatusLog("2. Transcribe Audio", false, "Skipped due to audio error")
+            val captionNote = if (usedYouTubeCaptionFallback) "Using ${allCues.size} estimated word cues from YouTube subtitles" else "Skipped: no local transcript or usable YouTube subtitles"
+            stageLogs += StageStatusLog("2. Transcribe Audio", allCues.isNotEmpty(), captionNote)
         }
 
-        val audioEnergyWindows = if (heatmapWindows.isNotEmpty()) {
-            heatmapWindows
-        } else {
-            ViralScorer.findAudioEnergyWindowsFromBins(
-                energySummary.binRmsValues, energySummary.binDurationSec, durationMs, job.clipDurationSec, job.numClips
-            )
-        }
+        val discoveredWindows = HighlightDiscovery.discover(
+            durationMs = durationMs,
+            targetDurationMs = job.clipDurationSec * 1000L,
+            rmsBins = energySummary.binRmsValues,
+            binDurationSec = energySummary.binDurationSec,
+            vadIntervals = vadIntervals,
+            externalSignals = discoverySignals,
+            limit = 10
+        )
+        val discoveryEvidence = buildString {
+            discoveredWindows.forEachIndexed { index, candidate ->
+                append("Candidate ${index + 1}: ${candidate.startMs / 1000.0}-${candidate.endMs / 1000.0}s; ")
+                append("pre-rank=${candidate.score}/100; evidence=${candidate.evidence.joinToString(", ").ifBlank { "no independent signal" }}\n")
+            }
+            if (youtubeChapterContext.isNotBlank()) append("Chapter boundaries:\n$youtubeChapterContext")
+            if (discoverySignals.none { it.kind == "replay" }) append("\nReplay heatmap unavailable; do not infer audience replay behaviour.")
+        }.take(2600)
+        val audioEnergyWindows = discoveredWindows.map { it.startMs to it.endMs }
 
         // STAGE 3: Chunked Full-Transcript Qwen 3 Candidate Generation + Global Reranking
         jobStore.updateStatus(JobStatus.RUNNING, 3)
-        updateStatus(3, "AI Brain analyzing full transcript chunks & globally reranking...")
+        updateStatus(3, "AI Brain ranking story hooks from transcript + discovered signal windows...")
         val activeId = storage.getActiveModelId()
         val llmModel = ModelCatalog.models.firstOrNull { it.id == activeId }
         val rawProposals = mutableListOf<RawClipProposal>()
 
         val step3Res = withContext(Dispatchers.IO) {
             runCatching {
-                requireNotNull(llmModel) { "No Qwen 3 model selected" }
+                requireNotNull(llmModel) { "No on-device reasoning model selected" }
                 val chunks = TranscriptChunker.buildChunks(allCues, maxCharsPerChunk = 1400, overlapBuckets = 1)
                 require(chunks.isNotEmpty()) { "Empty transcript" }
 
@@ -238,11 +306,20 @@ class ClipPipelineService : Service() {
                     chunks.forEachIndexed { idx, chunk ->
                         if (cancelRequested) throw CancellationException()
                         updateStatus(3, "AI Brain scanning transcript chunk ${idx + 1}/${chunks.size} (${chunk.startSec}s-${chunk.endSec}s)...")
+                        val chunkStartMs = chunk.startSec * 1000L
+                        val chunkEndMs = chunk.endSec * 1000L
+                        val chunkCaptionContext = youtubeCaptionEvents
+                            .filter { it.endMs >= chunkStartMs && it.startMs <= chunkEndMs }
+                            .joinToString("\n") { "[${it.startMs / 1000}s] ${it.text}" }
+                            .take(1200)
+                            .ifBlank { youtubeCaptionContext.take(1200) }
                         val reply = brain.selectViralSegments(
                             timestampedTranscript = chunk.formattedText,
                             numClips = job.numClips,
                             targetClipSec = job.clipDurationSec,
-                            languageHint = captionLang.label
+                            languageHint = captionLang.label,
+                            discoveryEvidence = discoveryEvidence,
+                            externalCaptionContext = chunkCaptionContext
                         )
                         val arrStart = reply.indexOf("[")
                         val arrEnd = reply.lastIndexOf("]")
@@ -254,13 +331,16 @@ class ClipPipelineService : Service() {
                                 // then refines them to actual spoken phrase boundaries.
                                 val stMs = (o.optDouble("start_sec", chunk.startSec.toDouble()) * 1000.0).toLong()
                                 val enMs = (o.optDouble("end_sec", stMs / 1000.0 + job.clipDurationSec) * 1000.0).toLong()
+                                val hookMs = if (o.has("hook_start_sec") && !o.isNull("hook_start_sec"))
+                                    (o.optDouble("hook_start_sec") * 1000.0).toLong() else null
                                 rawProposals += RawClipProposal(
                                     startMs = stMs,
                                     endMs = enMs,
                                     hookHeadline = job.customHookText.ifBlank { o.optString("hook_headline", "WAIT FOR THIS! 😱🔥") },
                                     llmScore = o.optInt("viral_score", 80).coerceIn(0, 100),
                                     summary = o.optString("summary", "Highlight segment."),
-                                    whyViral = o.optString("why_viral", "Strong spoken hook.")
+                                    whyViral = o.optString("why_viral", "Strong spoken hook."),
+                                    hookStartMs = hookMs
                                 )
                             }
                         }
@@ -281,7 +361,7 @@ class ClipPipelineService : Service() {
                 hookHeadline = autoHook,
                 llmScore = null,
                 summary = "High-energy moment from ${st / 1000}s to ${en / 1000}s.",
-                whyViral = "Selected via RMS audio energy peak."
+                whyViral = "Cheap multi-signal candidate discovery: ${discoveredWindows.getOrNull(idx)?.evidence?.joinToString(", ") ?: "fallback candidate"}. Semantic story ranking is still required."
             )
         }
 
@@ -304,10 +384,13 @@ class ClipPipelineService : Service() {
                     sourceUriString = targetUri.toString(),
                     clipTitle = "Viral Clip #${idx + 1}",
                     totalDurationMs = durationMs.coerceAtLeast(1000L),
-                    windowMinMs = prop.startMs,
-                    windowMaxMs = prop.endMs,
+                    // Keep the complete source range available in the editor. The
+                    // AI-recommended trim is separate from the hook marker.
+                    windowMinMs = 0L,
+                    windowMaxMs = durationMs.coerceAtLeast(1000L),
                     startMs = prop.startMs,
                     endMs = prop.endMs,
+                    hookMarkerMs = prop.hookStartMs?.coerceIn(0L, durationMs.coerceAtLeast(1L)),
                     isVertical916 = job.isVertical916,
                     resolution = resolution,
                     hookBannerEnabled = job.hookEnabled,

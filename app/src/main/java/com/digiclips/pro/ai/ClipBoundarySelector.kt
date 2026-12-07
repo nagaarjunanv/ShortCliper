@@ -8,7 +8,8 @@ data class RawClipProposal(
     val hookHeadline: String,
     val llmScore: Int?,
     val summary: String,
-    val whyViral: String
+    val whyViral: String,
+    val hookStartMs: Long? = null
 )
 
 object ClipBoundarySelector {
@@ -57,7 +58,7 @@ object ClipBoundarySelector {
             val effectiveMin = minDurationMs.coerceAtMost(videoDurationMs)
             if (en - st < effectiveMin) return@mapNotNull null
             if (en <= st) return@mapNotNull null
-            p.copy(startMs = st, endMs = en)
+            p.copy(startMs = st, endMs = en, hookStartMs = p.hookStartMs?.takeIf { it in st..en })
         }.sortedByDescending { it.llmScore ?: 0 }
 
         val selected = mutableListOf<RawClipProposal>()

@@ -119,3 +119,30 @@ The following must be completed on CI and physical Android devices before callin
 - Signed APK/AAB generation.
 
 This archive must therefore be described as a source hotfix with explicit outstanding release gates, not as an error-free or production-certified APK.
+
+## 20.1.6 AI Brain implementation update
+
+### Implemented in source
+
+1. Added cheap multi-signal candidate discovery before semantic ranking. Candidate seeds come from normalized replay peaks when available, local audio-energy peaks, speech intervals, and chapter context. It emits up to 10 candidate windows and avoids using loudness as a standalone viral score.
+2. YouTube extraction now returns timestamped caption events, normalized heatmap peaks, chapter boundaries, and explicit availability flags. The pipeline forwards caption context and signal evidence into the on-device LLM prompt.
+3. Replaced the generic transcript-only prompt with an evidence-aware highlight-reasoning prompt: story/payoff, hook, dialogue, context, optional signals, boundary integrity, and valid JSON output.
+4. Added a source-time hook marker separate from the selected trim range. The editor's source bounds now cover the full source, while the AI recommendation remains the initial trim selection.
+5. Added stable provider contracts and confidence policies for optional visual analysis, subject masks, and vocal-tone classification.
+
+### Not implemented / must not be represented as active
+
+- The current Qwen 3 model integration is a text LLM. There was no Qwen-VL runtime in the baseline. Phi-3.5-Vision is not integrated by this patch.
+- MobileSAM inference, prompt selection, mask tracking/refinement, and text-behind compositing are not implemented.
+- emotion2vec inference and emotion-conditioned caption styling are not implemented.
+- Visual observations are not yet sampled from Media3 frames and fused into candidate scores.
+
+### Recommended integration order
+
+1. Establish a model adapter/benchmark harness on the target Android devices (RAM, load time, per-frame latency, thermal throttling, ABI, model format, license).
+2. Add a small visual frame sampler and integrate the chosen vision model only on candidate windows, not every frame.
+3. Add segmentation with mask-confidence gating, temporal smoothing, and automatic disable-on-failure.
+4. Add emotion2vec on VAD speech windows with confidence thresholds; use labels only as optional caption styling cues, never as claims about a speaker's internal state.
+5. Add one shared edit-decision timeline consumed by preview and export, then run physical-device acceptance tests.
+6. Added YouTube subtitle fallback cues with estimated word timing when local speech recognition is unavailable. Sherpa's actual token timestamps remain preferred whenever present.
+7. Adjusted final heuristic weighting so semantic AI story/hook reasoning dominates available scores and raw loudness contributes only 10% when all signals are present.

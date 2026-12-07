@@ -74,3 +74,23 @@ This patch is based on the uploaded `digiclips-pro-v20-hotfix (1).zip` source.
 - Version updated to 20.1.5-hotfix (versionCode 26).
 - Static source checks and pure Kotlin smoke tests are run for this patch. A full Android Gradle build, Media3 export test, and device playback test are not available in this environment; see RELEASE_AUDIT_AND_ROADMAP.md.
 - Gallery-save feedback now distinguishes a successful Movies path from an error message; missing/empty files are rejected by both save and share actions rather than being presented as valid exports.
+
+## 20.1.6-ai-discovery — AI Brain discovery and reasoning upgrade
+
+- Reworked the on-device text-reasoning prompt to prioritize story/payoff, hook strength, dialogue impact, context, and evidence-backed signal support. It explicitly forbids invented visual events, replay metrics, dialogue, or timestamps.
+- Added `HighlightDiscovery`, a lightweight candidate-window stage that fuses available YouTube replay peaks, local RMS activity, Silero VAD speech intervals, and chapter context. It returns up to 10 candidate windows for downstream semantic ranking instead of treating the loudest window as the final highlight.
+- Updated the YouTube extractor to return normalized replay heatmap peaks, creator chapters, and timestamped caption events when available. Heatmap absence is represented explicitly; no replay evidence is fabricated.
+- Passed extracted YouTube caption context and candidate evidence into the language-model prompt. The local speech transcription remains the primary timestamped transcript.
+- Added a separate `hookMarkerMs` field and restored the editor's source selection bounds to the full source duration. The AI hook position is no longer conflated with the selected trim interval.
+- Added provider contracts and confidence gates for future visual reasoning, subject segmentation, and vocal-tone analysis. These are integration interfaces only; Phi-3.5-Vision, MobileSAM, and emotion2vec inference are NOT bundled or claimed active in this release.
+- Version: `20.1.6-ai-discovery` (versionCode 27).
+
+### Known limitations
+
+- Current reasoning model remains the installed Qwen 3 text LLM. This project did not contain a Qwen-VL visual model to replace. Phi-3.5-Vision is not wired into LiteRT-LM by this patch.
+- MobileSAM requires a compatible segmentation runtime/model, prompt generation, temporal mask tracking, and device benchmarks before text-behind effects can be enabled.
+- emotion2vec requires a compatible Android inference package and audio-window adapter. Caption style remains transcript/timing-based until then.
+- yt-dlp heatmap and subtitle availability varies by YouTube video and extractor response. Candidate discovery must work without them.
+- Full Android Gradle build, instrumentation, device thermal/RAM benchmarking, and real-media acceptance tests remain required before production release.
+- Added a YouTube subtitle-to-word-cue fallback: when local Sherpa transcription is unavailable or produces no cues, timestamped YouTube caption segments are converted to explicitly estimated word timings and speech intervals. Exact local token timestamps always take precedence.
+- Changed the final heuristic blend so semantic AI story/hook reasoning carries 60% weight when available; pacing and lexical hook heuristics carry 15% each, and raw audio energy only 10%. Missing signals are reweighted rather than treated as zero.

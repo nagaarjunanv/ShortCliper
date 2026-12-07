@@ -25,3 +25,8 @@ Push this repository to GitHub and run **Build DigiClips Pro APK** under **Actio
 - Results no longer silently plays the original source when a rendered MP4 is missing; Gallery save also rejects missing/empty render files.
 - See `RELEASE_AUDIT_AND_ROADMAP.md` for source-audited limitations, the full premium architecture plan, and mandatory release verification gates.
 - This ZIP is a source hotfix, not a production-certified APK. Full Gradle, Media3 device, audio-sync, API-level, and release-signing verification remains required.
+
+
+## 20.1.6 AI Brain discovery update
+
+This source revision adds multi-signal highlight candidate discovery, YouTube replay/chapters/caption metadata when available, a stronger evidence-aware story/hook reasoning prompt, and a separate hook marker versus editable source trim range. See `AI_BRAIN_MODEL_INTEGRATION_NOTES.md` and `RELEASE_AUDIT_AND_ROADMAP.md` for the exact implemented scope and model limitations. Phi-3.5-Vision, MobileSAM, and emotion2vec are not active in this revision.
