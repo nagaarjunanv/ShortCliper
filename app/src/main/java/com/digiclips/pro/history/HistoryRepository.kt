@@ -52,6 +52,13 @@ class HistoryRepository(private val context: Context) {
                         startMs = co.optLong("startMs", 0L),
                         endMs = co.optLong("endMs", 30_000L),
                         hookMarkerMs = if (co.has("hookMarkerMs") && !co.isNull("hookMarkerMs")) co.optLong("hookMarkerMs") else null,
+                        motionKeyframes = co.optJSONArray("motionKeyframes")?.let { frames ->
+                            (0 until frames.length()).mapNotNull { k ->
+                                val item = frames.optJSONObject(k) ?: return@mapNotNull null
+                                val type = runCatching { MotionKeyframeType.valueOf(item.optString("type", "PUNCH_IN")) }.getOrDefault(MotionKeyframeType.PUNCH_IN)
+                                MotionKeyframe(item.optLong("timeMs"), item.optLong("durationMs", 650L), type, item.optDouble("strength", 0.10).toFloat())
+                            }
+                        } ?: emptyList(),
                         hookText = co.optString("hookText", "WAIT FOR IT!"),
                         isVertical916 = co.optBoolean("isVertical916", true)
                     )
@@ -131,6 +138,16 @@ class HistoryRepository(private val context: Context) {
                             put("startMs", es.startMs)
                             put("endMs", es.endMs)
                             put("hookMarkerMs", es.hookMarkerMs ?: JSONObject.NULL)
+                            put("motionKeyframes", JSONArray().apply {
+                                es.motionKeyframes.forEach { keyframe ->
+                                    put(JSONObject().apply {
+                                        put("timeMs", keyframe.timeMs)
+                                        put("durationMs", keyframe.durationMs)
+                                        put("type", keyframe.type.name)
+                                        put("strength", keyframe.strength.toDouble())
+                                    })
+                                }
+                            })
                             put("hookText", es.hookText)
                             put("isVertical916", es.isVertical916)
                             put("viralScore", item.candidate.viralScore)

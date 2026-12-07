@@ -146,3 +146,38 @@ This archive must therefore be described as a source hotfix with explicit outsta
 5. Add one shared edit-decision timeline consumed by preview and export, then run physical-device acceptance tests.
 6. Added YouTube subtitle fallback cues with estimated word timing when local speech recognition is unavailable. Sherpa's actual token timestamps remain preferred whenever present.
 7. Adjusted final heuristic weighting so semantic AI story/hook reasoning dominates available scores and raw loudness contributes only 10% when all signals are present.
+
+
+## 20.1.7 implementation update — exact duration, reduced reasoning calls, motion cues
+
+### Implemented
+
+- **Exact output window policy:** candidate discovery uses the requested duration; LLM ranks fixed candidate IDs and only returns a score, hook timestamp and reasoning. `ClipBoundarySelector` creates an exact target-length interval around each candidate (clamped to the source duration) and preserves that duration when snapping to a nearby VAD start.
+- **Editor range restriction:** `windowMinMs` and `windowMaxMs` now equal the selected candidate range. This intentionally removes the previous full-source trim expansion that allowed a 30-second candidate to be dragged into unrelated source footage.
+- **LLM call reduction:** the active service no longer calls the model on every overlapping transcript chunk. It ranks up to three candidates in one request and uses a second bounded request for hooks. The old chunker/helper remains in the codebase but is no longer used by the active highlight-selection path.
+- **LiteRT-LM settings:** thinking is explicitly disabled with a zero thinking-token budget; ranking and hook calls have output-token caps. CPU backend is configured for four threads. GPU/NPU remains a benchmarked future option, not a forced runtime path.
+- **Whisper/VAD efficiency:** VAD now merges longer speech runs (max 25s, min silence 0.45s) before offline Whisper decode; greedy search is explicit; frame arrays are reused. RMS bins are one second instead of five seconds.
+- **Cheap candidate scoring:** local audio average and peak, speech density, replay heatmap, chapter context and transcript punctuation emphasis are considered before the LLM. Punctuation is not emotion detection.
+- **Hook generation:** a separate five-option hook pass follows candidate ranking. Options are constrained to six words / 24 characters and must overlap actual transcript words; unsupported generic hooks are rejected.
+- **Motion:** clip states carry relative-time punch-in/shake keyframes. A punctuation cue creates a conservative punch-in; a coincident high one-second RMS bin can choose a short shake. Media3 Transformer applies a timestamp-driven `MatrixTransformation`; keyframes are stored in history.
+- **Stage profiling:** audio/transcription, AI, and rendering elapsed milliseconds are recorded in stage details.
+
+### Still not implemented
+
+- Real frame-based scene-cut detection and scene-aware crop trajectories.
+- Emotion2Vec inference; current motion cues do not identify the speaker's actual emotional state.
+- Phi-3.5-Vision visual reasoning and MobileSAM subject masks/tracking.
+- Live ExoPlayer preview parity for the new export motion effects.
+- Post-render exact-duration / decodability / A/V sync validation.
+- Device-specific GPU/NPU benchmarking and adaptive backend selection.
+
+### Research references reviewed
+
+- AutoClip (local-first stages, transcript-based candidate selection, speaker-tracked reframe): https://github.com/artbyjazi/autoclip
+- PromptCut (Android/Kotlin + Media3, structured edit plan, story-based cuts, validation before render): https://github.com/codejawk/promptCut
+- VideoHighlighter (multi-signal discovery and transparent scoring evidence): https://github.com/Aseiel/VideoHighlighter
+- LiteRT-LM Android configuration and thinking controls: https://developers.google.com/edge/litert-lm/android
+- Media3 Transformer custom timestamp-dependent MatrixTransformation: https://developer.android.com/media/implement/editing-app
+- Sherpa-ONNX offline recognizer / Whisper greedy decoding: https://github.com/k2-fsa/sherpa-onnx
+
+These repositories were reviewed for architecture patterns. No third-party source files were copied into DigiClips Pro. Check their current licenses before any future direct code reuse.

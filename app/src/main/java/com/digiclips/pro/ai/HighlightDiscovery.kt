@@ -22,8 +22,8 @@ data class HighlightCandidateWindow(
 
 /**
  * Cheap candidate discovery. It deliberately does not call an LLM and does not
- * equate loudness with virality. It fuses replay, audio, speech-density and chapter
- * boundary evidence, then leaves semantic/story ranking to the language model.
+ * equate loudness with virality. It fuses replay, local audio peaks, speech density,
+ * dialogue punctuation and creator chapters, then leaves semantic/story ranking to the LLM.
  */
 object HighlightDiscovery {
     fun discover(
@@ -36,7 +36,7 @@ object HighlightDiscovery {
         limit: Int = 10
     ): List<HighlightCandidateWindow> {
         if (durationMs <= 0L || limit <= 0) return emptyList()
-        val clipMs = targetDurationMs.coerceIn(20_000L, 60_000L).coerceAtMost(durationMs)
+        val clipMs = targetDurationMs.coerceAtLeast(1_000L).coerceAtMost(durationMs)
         val half = clipMs / 2L
         val seeds = mutableListOf<Long>()
 
@@ -85,29 +85,39 @@ object HighlightDiscovery {
                 evidence += "Replay-interest signal"
             }
 
-            val energy = if (rmsBins.isNotEmpty() && binDurationSec > 0) {
+            val windowRms = if (rmsBins.isNotEmpty() && binDurationSec > 0) {
                 val from = (start / (binDurationSec * 1000L)).toInt().coerceIn(0, rmsBins.lastIndex)
                 val to = (end / (binDurationSec * 1000L)).toInt().coerceIn(from, rmsBins.lastIndex)
-                val avg = (from..to).map { rmsBins[it] }.average().toFloat()
-                (avg / (rmsBins.maxOrNull()?.takeIf { it > 0f } ?: 1f)).coerceIn(0f, 1f)
-            } else null
-            if (energy != null) {
-                weighted += energy * 0.20f; weights += 0.20f
-                evidence += "Audio-energy activity"
+                (from..to).map { rmsBins[it] }
+            } else emptyList()
+            if (windowRms.isNotEmpty()) {
+                val maxRms = rmsBins.maxOrNull()?.takeIf { it > 0f } ?: 1f
+                val avgEnergy = (windowRms.average().toFloat() / maxRms).coerceIn(0f, 1f)
+                val peakEnergy = ((windowRms.maxOrNull() ?: 0f) / maxRms).coerceIn(0f, 1f)
+                weighted += avgEnergy * 0.10f; weights += 0.10f
+                weighted += peakEnergy * 0.10f; weights += 0.10f
+                evidence += "Audio-energy baseline"
+                evidence += "Local audio peak"
             }
 
             if (vadIntervals.isNotEmpty()) {
                 val speechMs = vadIntervals.sumOf { v -> max(0L, min(end, v.endMs) - max(start, v.startMs)) }
                 val density = (speechMs.toFloat() / (end - start).coerceAtLeast(1L)).coerceIn(0f, 1f)
-                weighted += density * 0.35f; weights += 0.35f
+                weighted += density * 0.25f; weights += 0.25f
                 evidence += "Speech-activity density"
             }
 
-            val other = overlapping.filter { it.kind != "replay" }
-            if (other.isNotEmpty()) {
-                val value = other.maxOf { it.strength.coerceIn(0f, 1f) * it.confidence.coerceIn(0f, 1f) }
+            val dialogue = overlapping.filter { it.kind == "dialogue" }
+            if (dialogue.isNotEmpty()) {
+                val value = dialogue.maxOf { it.strength.coerceIn(0f, 1f) * it.confidence.coerceIn(0f, 1f) }
                 weighted += value * 0.15f; weights += 0.15f
-                evidence += "Chapter / source context"
+                evidence += "Emphatic dialogue punctuation (heuristic)"
+            }
+            val chapters = overlapping.filter { it.kind == "chapter" }
+            if (chapters.isNotEmpty()) {
+                val value = chapters.maxOf { it.strength.coerceIn(0f, 1f) * it.confidence.coerceIn(0f, 1f) }
+                weighted += value * 0.05f; weights += 0.05f
+                evidence += "Creator chapter context"
             }
             val score = if (weights > 0f) ((weighted / weights) * 100f).toInt() else 0
             HighlightCandidateWindow(start, end, score, evidence.distinct())
@@ -116,7 +126,7 @@ object HighlightDiscovery {
 
         val selected = mutableListOf<HighlightCandidateWindow>()
         for (candidate in candidates) {
-            if (selected.none { overlap(it, candidate) > 0.65 }) selected += candidate
+            if (selected.none { overlap(it, candidate) > 0.30 }) selected += candidate
             if (selected.size >= limit) break
         }
         return selected.sortedBy { it.startMs }

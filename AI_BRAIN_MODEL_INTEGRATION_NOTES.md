@@ -33,3 +33,13 @@ Run only on VAD speech windows. Preserve timestamps and confidence. Use a neutra
 - Create up to 10 windows; semantic LLM ranking decides which are actual highlights.
 - Sentence boundaries and complete payoff take precedence over raw peak locations.
 - The hook timestamp is a marker, not the trim start. The user retains access to the full source range.
+
+
+## 20.1.7 latency and output-contract update
+
+- The active pipeline now ranks only the top three cheap-signal candidate windows in a single LLM request, then generates hook options separately for selected clips. The previous chunk-by-chunk LLM scan is no longer on the active path.
+- LiteRT-LM thinking is explicitly disabled and generation output is bounded. CPU thread count is four; no unsupported GPU backend is forced.
+- VAD speech segments are allowed to grow to 25 seconds and silence merge is 0.45 seconds before Whisper decode. Whisper uses greedy decoding. This reduces short repeated decoder calls but requires device benchmarking.
+- Exact requested duration is enforced by fixed candidate source windows; LLM output cannot shorten the clip. Editor trim handles remain within the candidate window.
+- Hook options are a separate pass and are validated against transcript words and a maximum line length.
+- Motion keyframes currently use punctuation plus coarse one-second audio energy as weak cues. This is not actual emotion recognition or scene-change detection.

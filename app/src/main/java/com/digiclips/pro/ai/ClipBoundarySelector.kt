@@ -14,9 +14,12 @@ data class RawClipProposal(
 
 object ClipBoundarySelector {
     /**
-     * Refines AI-selected windows to complete speech boundaries. It deliberately
-     * never stretches a short proposal to an arbitrary target duration: proposals
-     * that are too short are discarded rather than padded with unrelated footage.
+     * The requested duration is a hard output contract. Candidate discovery supplies a
+     * full target-length window; the LLM is allowed to rank it and mark a hook, but it
+     * cannot silently shorten or move the trim outside that window.
+     *
+     * For older/short proposals, centre the exact target window around the proposal.
+     * A nearby VAD start may shift the window, but the duration remains unchanged.
      */
     fun refineAndSelectDistinct(
         proposals: List<RawClipProposal>,
@@ -24,41 +27,27 @@ object ClipBoundarySelector {
         videoDurationMs: Long,
         targetDurationMs: Long,
         minDurationMs: Long = 4_000L,
-        maxDurationMs: Long = (targetDurationMs * 1.4).toLong().coerceAtLeast(minDurationMs + 5_000L),
         maxClips: Int
     ): List<RawClipProposal> {
+        if (videoDurationMs < 1_000L || targetDurationMs < 1_000L || maxClips <= 0) return emptyList()
+        val exactLength = targetDurationMs.coerceAtMost(videoDurationMs)
         val refined = proposals.mapNotNull { p ->
-            var st = p.startMs.coerceIn(0L, (videoDurationMs - 1L).coerceAtLeast(0L))
-            var en = p.endMs.coerceIn(st + 1L, videoDurationMs.coerceAtLeast(st + 1L))
+            if (p.endMs <= p.startMs) return@mapNotNull null
+            val center = (p.startMs.coerceAtLeast(0L) + p.endMs.coerceAtMost(videoDurationMs)) / 2L
+            var st = (center - exactLength / 2L).coerceIn(0L, (videoDurationMs - exactLength).coerceAtLeast(0L))
 
-            if (vadIntervals.isNotEmpty()) {
-                val nearStart = vadIntervals.minByOrNull { kotlin.math.abs(it.startMs - st) }
-                if (nearStart != null && kotlin.math.abs(nearStart.startMs - st) <= 2_500L) {
-                    st = nearStart.startMs
-                }
-                val nearEnd = vadIntervals.minByOrNull { kotlin.math.abs(it.endMs - en) }
-                if (nearEnd != null && kotlin.math.abs(nearEnd.endMs - en) <= 2_500L && nearEnd.endMs > st) {
-                    en = nearEnd.endMs
-                }
+            // Snap only the start edge, preserving the exact requested duration.
+            val nearStart = vadIntervals.minByOrNull { kotlin.math.abs(it.startMs - st) }
+            if (nearStart != null && kotlin.math.abs(nearStart.startMs - st) <= 1_200L) {
+                st = nearStart.startMs.coerceIn(0L, (videoDurationMs - exactLength).coerceAtLeast(0L))
             }
-
-            // If the model proposes a long window, finish at a nearby complete
-            // speech interval instead of cutting at an arbitrary max-duration point.
-            if (en - st > maxDurationMs) {
-                val limit = st + maxDurationMs
-                val completeEnd = vadIntervals
-                    .map { it.endMs }
-                    .filter { it > st + minDurationMs && it <= limit + 1_500L }
-                    .maxOrNull()
-                en = completeEnd ?: limit
-            }
-
-            // Do not invent footage to meet a target length. Keep only real moments
-            // that still have enough duration to communicate a complete thought.
-            val effectiveMin = minDurationMs.coerceAtMost(videoDurationMs)
-            if (en - st < effectiveMin) return@mapNotNull null
-            if (en <= st) return@mapNotNull null
-            p.copy(startMs = st, endMs = en, hookStartMs = p.hookStartMs?.takeIf { it in st..en })
+            val en = st + exactLength
+            if (en - st < minDurationMs.coerceAtMost(exactLength)) return@mapNotNull null
+            p.copy(
+                startMs = st,
+                endMs = en,
+                hookStartMs = p.hookStartMs?.takeIf { it in st..en }
+            )
         }.sortedByDescending { it.llmScore ?: 0 }
 
         val selected = mutableListOf<RawClipProposal>()

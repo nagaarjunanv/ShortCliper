@@ -15,7 +15,10 @@ data class VadSpeechInterval(val startMs: Long, val endMs: Long)
 data class TranscriptionOutput(
     val cues: List<WordCue>,
     val vadIntervals: List<VadSpeechInterval>,
-    val usedExactTokenTimestamps: Boolean
+    val usedExactTokenTimestamps: Boolean,
+    val whisperDecodeCount: Int = 0,
+    val vadProcessingMs: Long = 0L,
+    val whisperDecodeMs: Long = 0L
 )
 
 /**
@@ -141,10 +144,10 @@ class SherpaTranscriber(
                 sileroVadModelConfig = SileroVadModelConfig(
                     model = vadModelPath,
                     threshold = 0.35f,
-                    minSilenceDuration = 0.18f,
+                    minSilenceDuration = 0.45f,
                     minSpeechDuration = 0.20f,
                     windowSize = 512,
-                    maxSpeechDuration = 5.0f
+                    maxSpeechDuration = 25.0f
                 ),
                 sampleRate = 16000,
                 numThreads = 2,
@@ -155,6 +158,7 @@ class SherpaTranscriber(
         val recognizer = OfflineRecognizer(
             assetManager = null,
             config = OfflineRecognizerConfig(
+                decodingMethod = "greedy_search",
                 modelConfig = OfflineModelConfig(
                     whisper = OfflineWhisperModelConfig(
                         encoder = whisperEncoderPath,
@@ -193,14 +197,21 @@ class SherpaTranscriber(
         private val vadIntervals = mutableListOf<VadSpeechInterval>()
         private var anyExactTimestamps = false
         private var baseSampleOffset = 0L
+        private var whisperDecodeCount = 0
+        private var vadProcessingNanos = 0L
+        private var whisperDecodeNanos = 0L
 
         fun acceptChunk(chunkStartSample: Long, samples16k: FloatArray) {
             if (samples16k.isEmpty()) return
             if (vadIntervals.isEmpty() && cues.isEmpty()) baseSampleOffset = chunkStartSample
             val windowSize = 512
+            val frame = FloatArray(windowSize)
             var offset = 0
             while (offset + windowSize <= samples16k.size) {
-                vad.acceptWaveform(samples16k.copyOfRange(offset, offset + windowSize))
+                System.arraycopy(samples16k, offset, frame, 0, windowSize)
+                val vadStart = System.nanoTime()
+                vad.acceptWaveform(frame)
+                vadProcessingNanos += System.nanoTime() - vadStart
                 offset += windowSize
                 drainVad()
             }
@@ -212,7 +223,10 @@ class SherpaTranscriber(
             return TranscriptionOutput(
                 cues = SherpaTimingHelper.deduplicateRepeatedWords(cues),
                 vadIntervals = vadIntervals.toList(),
-                usedExactTokenTimestamps = anyExactTimestamps
+                usedExactTokenTimestamps = anyExactTimestamps,
+                whisperDecodeCount = whisperDecodeCount,
+                vadProcessingMs = vadProcessingNanos / 1_000_000L,
+                whisperDecodeMs = whisperDecodeNanos / 1_000_000L
             )
         }
 
@@ -228,7 +242,10 @@ class SherpaTranscriber(
                 val stream = recognizer.createStream()
                 try {
                     stream.acceptWaveform(seg.samples, 16000)
+                    val decodeStart = System.nanoTime()
                     recognizer.decode(stream)
+                    whisperDecodeNanos += System.nanoTime() - decodeStart
+                    whisperDecodeCount++
                     val res = recognizer.getResult(stream)
                     val (wordCues, exact) = SherpaTimingHelper.buildWordCuesFromResult(
                         res.text, res.tokens, res.timestamps, absStartSample, seg.samples.size

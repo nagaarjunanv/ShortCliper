@@ -115,7 +115,7 @@ object ModelCatalog {
         LocalAiModel(
             id = "qwen3_06b",
             name = "Qwen 3 0.6B (Fast Lite)",
-            subtitle = "Fastest 5-10s CPU viral scoring! Recommended if 1.7B times out.",
+            subtitle = "Compact local text model for candidate ranking; actual speed depends on device, thermal state and prompt size.",
             sizeLabel = "~328 MB",
             minRamGb = 4,
             tier = ModelTier.LOW_RAM,
@@ -129,7 +129,7 @@ object ModelCatalog {
         LocalAiModel(
             id = "qwen3_17b",
             name = "Qwen 3 1.7B Pro (AI Viral Brain)",
-            subtitle = "Sweet-spot 4K-context Qwen 3 model. Best accuracy & speed for 6GB+ RAM phones.",
+            subtitle = "Higher-capacity local text reasoning model; use when memory and thermal headroom permit.",
             sizeLabel = "~1.1 GB",
             minRamGb = 6,
             tier = ModelTier.BALANCED,
@@ -144,7 +144,7 @@ object ModelCatalog {
         LocalAiModel(
             id = "qwen3_4b",
             name = "Qwen 3 4B (Max Accuracy)",
-            subtitle = "Flagship 8GB+ RAM Qwen 3 model for strongest hook & punchline reasoning.",
+            subtitle = "Highest-capacity local text reasoning model; memory and thermal intensive, benchmark before use.",
             sizeLabel = "~2.3 GB",
             minRamGb = 8,
             tier = ModelTier.HIGH_ACCURACY,

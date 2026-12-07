@@ -4,7 +4,10 @@ import android.content.Context
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.ConversationConfig
+import com.google.ai.edge.litertlm.ThinkingConfig
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 
@@ -16,86 +19,77 @@ class QwenViralBrain(private val context: Context) {
         runCatching { engine?.close() }
         engine = null
         val cachePath = context.cacheDir.absolutePath
-        val cpuEngine = Engine(EngineConfig(modelPath = modelPath, backend = Backend.CPU(), cacheDir = cachePath))
+        val cpuEngine = Engine(EngineConfig(modelPath = modelPath, backend = Backend.CPU(threadCount = 4), cacheDir = cachePath))
         cpuEngine.initialize()
         engine = cpuEngine
     }
 
-    suspend fun selectViralSegments(
-        timestampedTranscript: String,
-        numClips: Int,
-        targetClipSec: Int,
-        languageHint: String = "Tanglish/English",
-        discoveryEvidence: String = "",
-        externalCaptionContext: String = ""
-    ): String = withContext(llmDispatcher) {
-        val activeEngine = engine ?: error("No active on-device language model loaded")
-        val prompt = """
+
+    /** One compact ranking pass over only the best cheap-signal candidates. */
+    suspend fun rankCandidateWindows(
+        candidateContext: String,
+        languageHint: String,
+        discoveryEvidence: String
+    ): String = generateCompact(
+        prompt = """
             /no_think
-            ROLE: DigiClips Pro viral highlight discovery and story-ranking editor.
-            Analyse this timestamped $languageHint transcript and return up to $numClips genuinely strong,
-            distinct clips. Your task is to find a scroll-stopping hook AND preserve enough setup and payoff
-            for the clip to make sense. A signal peak is evidence for a candidate, never proof of quality.
+            You are DigiClips Pro's senior short-form story editor. Rank ONLY the supplied
+            candidate IDs. Do not invent timestamps, dialogue, facial expressions, audience
+            behaviour or events. A loud moment is not automatically a hook.
 
-            DECISION ORDER:
-            1. STORY/PAYOFF (highest priority): identify the setup, conflict/question, reveal/punchline,
-               and whether the viewer can understand the moment without the full source.
-            2. HOOK: find the strongest complete spoken line or reveal that creates immediate curiosity.
-               It may occur later in the source. Store its timestamp separately in the reasoning, but begin
-               the selected clip early enough to preserve any essential setup.
-            3. DIALOGUE: prefer a surprising reply, witty comeback, complete joke, useful reveal, strong
-               opinion, question-answer payoff, or meaningful emotional change. Do not reward keywords alone.
-            4. CONTEXT: use supplied replay, audio, speech-activity and chapter signals only as supporting
-               evidence. Loudness, dense speech, and replay peaks do not automatically mean a good clip.
-            5. VISUALS: no visual model evidence is supplied unless explicitly included below. Never invent
-               facial expressions, gestures, reactions, scene events, or visual details from transcript text.
-            6. END: finish after the complete thought, punchline, answer, reveal, or reaction. Avoid trailing
-               silence. Never cut mid-word or before the payoff.
+            For each candidate judge: immediate curiosity, understandable setup, strongest
+            complete line/reveal, payoff, pacing, and whether the moment works without the
+            rest of the source. Prefer specific funny/surprising/emotional turns over generic
+            phrases. Respect $languageHint. Use replay/audio/VAD/chapter data only as evidence.
 
-            DURATION POLICY:
-            Aim for ${targetClipSec}s. Prefer a coherent complete moment within approximately 20–60 seconds
-            when source length permits. Do not pad with unrelated footage. If the requested duration cannot
-            be achieved without damaging the story, return the best honest duration and explain why.
+            Return at most 3 records, one per candidate, sorted best first. Do not change any
+            candidate's source range. hook_start_sec MUST be an absolute source timestamp inside
+            that candidate range, or null. Keep hook_line short and grounded in the transcript.
+            Return JSON only:
+            [{"candidate_id":"C1","score":91,"hook_start_sec":42.4,
+              "hook_line":"...","summary":"...","reason":"..."}]
 
-            TIMESTAMP RULES:
-            - All timestamps are absolute seconds from the original source, not chunk-relative.
-            - Do not reset timestamps to zero.
-            - Respect sentence and natural pause boundaries visible in the transcript.
-            - Prefer complete phrases and punchlines over arbitrary cuts.
-            - Return separate candidates for unrelated moments; never join them into a confusing jump-cut.
-            - Do not invent timestamps, dialogue, replay values, or evidence.
+            SIGNALS:
+            ${discoveryEvidence.take(1000)}
 
-            RANKING (0–100):
-            story/payoff 25, hook strength 20, dialogue impact 15, context/coherence 15,
-            signal support 10, pacing 10, originality/specificity 5.
-            Penalize missing setup, confusing references, repeated information, weak/incomplete punchlines,
-            and hooks whose promised payoff is absent. If evidence is unavailable, do not pretend it exists.
+            CANDIDATES WITH ABSOLUTE SOURCE TIMESTAMPS:
+            ${candidateContext.take(7000)}
+        """.trimIndent(),
+        maxOutputTokens = 220
+    )
 
-            OUTPUT: Return ONLY valid JSON array, no markdown:
-            [{"start_sec":12.0,"end_sec":27.0,"hook_headline":"SHORT TRUE HOOK",
-              "hook_start_sec":18.2,"viral_score":91,"summary":"One-line story summary",
-              "why_viral":"Specific hook, setup and payoff reason",
-              "confidence":0.82,"weaknesses":[]}]
-            Scores must reflect evidence, not a desire to fill the requested count. Return [] if no strong
-            moment exists. JSON must contain numeric timestamps and score, and must be parseable.
+    /** A separate hook-writing pass, restricted to the final selected clips. */
+    suspend fun generateHookOptions(candidateContext: String, languageHint: String): String =
+        generateCompact(
+            prompt = """
+                /no_think
+                You write high-retention short-video opening text in $languageHint.
+                For each supplied candidate, generate exactly 5 distinct hook options.
+                Rules: maximum 6 words and 24 characters per option; preferably ALL CAPS;
+                create curiosity without lying; use at least one real word/phrase from that
+                candidate's transcript; match the transcript language; no generic clickbait,
+                no invented claims, no spoilers that remove the reason to watch.
+                Return JSON only:
+                [{"candidate_id":"C1","options":["...","...","...","...","..."]}]
+                FINAL CLIP TRANSCRIPTS:
+                ${candidateContext.take(5000)}
+            """.trimIndent(),
+            maxOutputTokens = 260
+        )
 
-            DISCOVERY SIGNALS (supporting evidence only):
-            ${discoveryEvidence.take(2200).ifBlank { "No external discovery signals supplied." }}
-
-            YOUTUBE CAPTION CONTEXT (use only to clarify words/timing; prefer current timestamped transcript):
-            ${externalCaptionContext.take(2200).ifBlank { "No external caption track available." }}
-
-            TIMESTAMPED TRANSCRIPT:
-            $timestampedTranscript
-        """.trimIndent()
-        val sb = StringBuilder()
-        activeEngine.createConversation().use { conv ->
-            conv.sendMessageAsync(prompt).collect { chunk ->
-                sb.append(chunk.toString())
+    private suspend fun generateCompact(prompt: String, maxOutputTokens: Int): String =
+        withContext(llmDispatcher) {
+            val activeEngine = engine ?: error("No active on-device language model loaded")
+            val config = ConversationConfig(
+                maxOutputToken = maxOutputTokens,
+                thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0)
+            )
+            val output = StringBuilder()
+            activeEngine.createConversation(config).use { conv ->
+                conv.sendMessageAsync(prompt).collect { chunk -> output.append(chunk.toString()) }
             }
+            output.toString().replace(Regex("<think>[\\s\\S]*?</think>"), "").trim()
         }
-        sb.toString().replace(Regex("<think>[\\s\\S]*?</think>"), "").trim()
-    }
 
     suspend fun closeSafely() = withContext(llmDispatcher) {
         runCatching { engine?.close() }

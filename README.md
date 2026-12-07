@@ -19,14 +19,15 @@ Free, ad-free, watermark-free Android AI video clipper and studio editor.
 ## Build APK via GitHub Actions
 Push this repository to GitHub and run **Build DigiClips Pro APK** under **Actions** (`gradle assembleRelease --no-daemon`) to download the signed `arm64-v8a` APK from **Artifacts**.
 
-## Current source release: 20.1.5-hotfix
-- The duplicate preview layer used by Blur BG / Gameplay is muted; the primary source player is the only audible preview source.
-- Blur BG export keeps the background sequence silent (`setRemoveAudio(true)`) and the sharp foreground sequence audible.
-- Results no longer silently plays the original source when a rendered MP4 is missing; Gallery save also rejects missing/empty render files.
-- See `RELEASE_AUDIT_AND_ROADMAP.md` for source-audited limitations, the full premium architecture plan, and mandatory release verification gates.
-- This ZIP is a source hotfix, not a production-certified APK. Full Gradle, Media3 device, audio-sync, API-level, and release-signing verification remains required.
+## Current source release: 20.1.7-ai-fast-exact
 
+- Candidate discovery now scores replay peaks, one-second local audio energy peaks, VAD speech density, creator chapters, and transcript emphasis punctuation before involving the LLM.
+- The LLM no longer scans every overlapping transcript chunk. It ranks only the top three candidate windows in one compact pass; a second bounded pass generates five hook options for the selected candidates. LiteRT-LM thinking is explicitly disabled and output tokens are capped.
+- Whisper/Sherpa VAD now emits longer speech regions (up to 25 seconds, with a longer silence merge threshold) to reduce repeated short-segment decoder invocations. Greedy decoding is explicit and audio energy is measured in one-second bins.
+- A requested clip duration is now treated as a hard duration contract when the source has enough footage. AI ranking cannot change the source window length. The editor trim handles are confined to the selected candidate window, so they cannot extend into unrelated parts of the source.
+- Hook text is generated separately, limited to six words / 24 characters, checked against actual transcript words, and falls back to a transcript phrase rather than generic clickbait.
+- Export motion keyframes add conservative punch-in or short shake effects around emphatic transcript cues. Shake additionally requires a speech-time audio-energy outlier. These are heuristic emphasis cues, not verified emotion recognition or visual scene detection; motion is applied on export, not the live source preview.
+- Per-stage elapsed time is recorded so future performance claims can be based on actual device measurements.
+- The existing 100% on-device processing design is retained. CPU execution is used for the text model as the safe default; GPU/NPU is not forced without model/device compatibility benchmarks.
 
-## 20.1.6 AI Brain discovery update
-
-This source revision adds multi-signal highlight candidate discovery, YouTube replay/chapters/caption metadata when available, a stronger evidence-aware story/hook reasoning prompt, and a separate hook marker versus editable source trim range. See `AI_BRAIN_MODEL_INTEGRATION_NOTES.md` and `RELEASE_AUDIT_AND_ROADMAP.md` for the exact implemented scope and model limitations. Phi-3.5-Vision, MobileSAM, and emotion2vec are not active in this revision.
+See `AI_BRAIN_VALIDATION_REPORT.md`, `AI_BRAIN_MODEL_INTEGRATION_NOTES.md`, and `RELEASE_AUDIT_AND_ROADMAP.md` for implemented scope and limitations. This is a source-level upgrade, not a production-certified APK. Full Gradle/CI, Media3 export, and physical-device performance tests are still required.

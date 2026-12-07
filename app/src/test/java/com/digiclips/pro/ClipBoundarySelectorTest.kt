@@ -9,7 +9,7 @@ import org.junit.Test
 
 class ClipBoundarySelectorTest {
     @Test
-    fun honoursStartEndSnapsToVadAndRemovesOverlaps() {
+    fun preservesExactRequestedDurationSnapsStartAndRemovesOverlaps() {
         val vad = listOf(
             VadSpeechInterval(10_000L, 14_000L),
             VadSpeechInterval(14_500L, 38_000L),
@@ -29,13 +29,16 @@ class ClipBoundarySelectorTest {
         )
         assertEquals(2, selected.size)
         assertEquals(10_000L, selected[0].startMs)
-        assertEquals(38_000L, selected[0].endMs)
+        assertEquals(40_000L, selected[0].endMs)
         assertEquals(22_000L, selected[0].hookStartMs)
         assertEquals(60_000L, selected[1].startMs)
+        assertEquals(90_000L, selected[1].endMs)
+        assertEquals(30_000L, selected[0].endMs - selected[0].startMs)
+        assertEquals(30_000L, selected[1].endMs - selected[1].startMs)
         assertTrue(ClipBoundarySelector.overlapRatio(selected[0].startMs, selected[0].endMs, selected[1].startMs, selected[1].endMs) == 0.0)
     }
     @Test
-    fun doesNotPadShortMomentWithUnrelatedFootage() {
+    fun expandsShortModelProposalToRequestedCandidateWindowInsteadOfReturning14Seconds() {
         val proposal = RawClipProposal(10_000L, 12_000L, "Short hook", 99, "Summary", "Why")
         val selected = ClipBoundarySelector.refineAndSelectDistinct(
             proposals = listOf(proposal),
@@ -44,7 +47,8 @@ class ClipBoundarySelectorTest {
             targetDurationMs = 15_000L,
             maxClips = 1
         )
-        assertTrue(selected.isEmpty())
+        assertEquals(1, selected.size)
+        assertEquals(15_000L, selected.single().endMs - selected.single().startMs)
     }
 
     @Test
@@ -59,6 +63,19 @@ class ClipBoundarySelectorTest {
         )
         assertEquals(1, selected.size)
         assertEquals(null, selected.single().hookStartMs)
+    }
+
+    @Test
+    fun clampsToFullSourceWhenSourceIsShorterThanRequestedDuration() {
+        val selected = ClipBoundarySelector.refineAndSelectDistinct(
+            proposals = listOf(RawClipProposal(2_000L, 12_000L, "Hook", 90, "Summary", "Why")),
+            vadIntervals = emptyList(),
+            videoDurationMs = 14_000L,
+            targetDurationMs = 30_000L,
+            maxClips = 1
+        )
+        assertEquals(1, selected.size)
+        assertEquals(14_000L, selected.single().endMs - selected.single().startMs)
     }
 
 }

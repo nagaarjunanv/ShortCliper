@@ -54,6 +54,17 @@ enum class VideoFilterPreset(val label: String) {
     CRISP_BRIGHT("Crisp Bright")
 }
 
+enum class MotionKeyframeType { PUNCH_IN, SHAKE }
+
+data class MotionKeyframe(
+    /** Time relative to the start of the selected clip. */
+    val timeMs: Long,
+    val durationMs: Long = 650L,
+    val type: MotionKeyframeType = MotionKeyframeType.PUNCH_IN,
+    /** Zoom amount for PUNCH_IN (0.10 = 10%); normalized translation for SHAKE. */
+    val strength: Float = 0.10f
+)
+
 data class ClipEditorState(
     val sourceUriString: String = "",
     val clipTitle: String = "Viral Clip #1",
@@ -64,6 +75,7 @@ data class ClipEditorState(
     val endMs: Long = 30_000L,
     /** AI-recommended hook position in source time; independent from editable trim bounds. */
     val hookMarkerMs: Long? = null,
+    val motionKeyframes: List<MotionKeyframe> = emptyList(),
     val playbackSpeed: Float = 1.0f,
     val isVertical916: Boolean = true,
     val layoutMode: CanvasLayoutMode = CanvasLayoutMode.BLUR_BG,

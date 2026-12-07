@@ -16,7 +16,7 @@ data class ScoredWindow(
 
 object ViralScorer {
     /**
-     * Uses compact 5-second RMS energy bins (no full PCM array needed!) to find top high-energy windows.
+     * Uses compact 1-second RMS energy bins (no full PCM array needed!) to find top high-energy windows.
      */
     fun findAudioEnergyWindowsFromBins(
         binRmsValues: FloatArray,

@@ -94,3 +94,27 @@ This patch is based on the uploaded `digiclips-pro-v20-hotfix (1).zip` source.
 - Full Android Gradle build, instrumentation, device thermal/RAM benchmarking, and real-media acceptance tests remain required before production release.
 - Added a YouTube subtitle-to-word-cue fallback: when local Sherpa transcription is unavailable or produces no cues, timestamped YouTube caption segments are converted to explicitly estimated word timings and speech intervals. Exact local token timestamps always take precedence.
 - Changed the final heuristic blend so semantic AI story/hook reasoning carries 60% weight when available; pacing and lexical hook heuristics carry 15% each, and raw audio energy only 10%. Missing signals are reweighted rather than treated as zero.
+
+
+## 20.1.7-ai-fast-exact — duration, latency, hook quality and motion keyframes
+
+### Fixed / improved
+
+1. **30-second clip duration:** candidate windows are created at the requested duration. LLM output now ranks candidate IDs and cannot supply replacement start/end times. The selector normalizes every selected window to the requested duration (or the complete source duration if the source itself is shorter). VAD snapping shifts the window while preserving its length.
+2. **Trim range:** editor `windowMinMs/windowMaxMs` now equal the selected candidate's source range rather than the entire source. The trim controls cannot drift into unrelated source footage.
+3. **LLM latency:** removed the per-transcript-chunk LLM loop from the active pipeline. It now sends only the top three cheap-signal candidates in one ranking call, then makes a separate short hook-copy call for the selected AI-ranked clips.
+4. **Thinking/output limits:** LiteRT-LM `ThinkingConfig(enableThinking=false, thinkingTokenBudget=0)` is explicit, with bounded `maxOutputToken` values for ranking and hook generation. Qwen uses a four-thread CPU backend; no unsupported GPU assumption is made.
+5. **Whisper/VAD efficiency:** Silero VAD `maxSpeechDuration` increased from 5 to 25 seconds and `minSilenceDuration` from 0.18 to 0.45 seconds. This should reduce very short VAD segments and repeated Whisper decoder calls; real device timing is not yet measured. Whisper greedy decoding is explicit. PCM frame copying now reuses a 512-sample buffer.
+6. **Candidate signals:** RMS bins changed from five-second to one-second resolution. Cheap ranking now includes local peak energy, average energy, speech density, replay heatmap when available, chapter context, and speech punctuation emphasis.
+7. **Hook quality:** separate five-option hook generation, six-word / 24-character limits, transcript-token overlap validation, and a grounded transcript fallback. Generic unsupported hooks are rejected.
+8. **Motion keyframes:** generated clip state now carries time-relative motion keyframes. Emphatic speech punctuation produces a subtle punch-in; a coincident one-second RMS outlier can select a brief shake. Media3 Transformer applies these time-based MatrixTransformation effects during export. Keyframes are persisted in history.
+9. **Measurement:** stage logs record audio/transcription, AI, and render elapsed milliseconds.
+
+### Important boundaries / not claimed
+
+- This release does **not** include actual Phi-3.5-Vision, MobileSAM, or emotion2vec inference. The current model is still Qwen 3 text-only.
+- The new motion planner does not yet perform visual scene-cut detection or true emotion recognition. Punctuation and coarse audio-energy peaks are weak proxies only; the editor labels the effects as export-time keyframes.
+- The live ExoPlayer editor preview does not yet reproduce the MatrixTransformation keyframes; the rendered MP4 is the effect-bearing output.
+- No 4-minute device benchmark has been run. The new architecture reduces LLM calls from one per transcript chunk to one ranking pass plus one hook pass, and should reduce Whisper VAD segment count, but no percentage or 4–5 minute completion guarantee is claimed.
+- No GPU backend is forced. The installed model and target GPU/NPU must be benchmarked before enabling acceleration.
+- Full Android Gradle build and device export tests remain outstanding. The CI workflow downloads and SHA-256 verifies the Sherpa AAR; this local archive does not bundle that binary.

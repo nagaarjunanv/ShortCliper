@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.RectF
@@ -29,6 +30,7 @@ import androidx.media3.effect.CanvasOverlay
 import androidx.media3.effect.Crop
 import androidx.media3.effect.GaussianBlur
 import androidx.media3.effect.HslAdjustment
+import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.RgbFilter
@@ -47,6 +49,8 @@ import com.digiclips.pro.editor.CanvasLayoutMode
 import com.digiclips.pro.editor.CaptionAnimation
 import com.digiclips.pro.editor.ClipEditorState
 import com.digiclips.pro.editor.FacecamCorner
+import com.digiclips.pro.editor.MotionKeyframe
+import com.digiclips.pro.editor.MotionKeyframeType
 import com.digiclips.pro.editor.VideoFilterPreset
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
@@ -147,7 +151,7 @@ class Media3Clipper(private val context: Context) {
             state.isVertical916 && state.layoutMode == CanvasLayoutMode.BLUR_BG -> {
                 val bgEffects = speedAndFilterEffects + listOf(
                     Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
-                ) + if (state.blurRadius <= 0f) emptyList() else listOf(GaussianBlur(state.blurRadius.coerceIn(1f, 25f)))
+                ) + listOfNotNull(buildMotionEffect(state.motionKeyframes)) + if (state.blurRadius <= 0f) emptyList() else listOf(GaussianBlur(state.blurRadius.coerceIn(1f, 25f)))
                 val bgItem = EditedMediaItem.Builder(baseClip)
                     .setRemoveAudio(true)
                     .setEffects(Effects(emptyList(), bgEffects))
@@ -155,7 +159,7 @@ class Media3Clipper(private val context: Context) {
 
                 val fgEffects = speedAndFilterEffects + listOf(
                     Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT)
-                ) + listOfNotNull(captionOverlay)
+                ) + listOfNotNull(buildMotionEffect(state.motionKeyframes)) + listOfNotNull(captionOverlay)
                 val fgItem = EditedMediaItem.Builder(baseClip)
                     .setEffects(Effects(audioProcessors, fgEffects))
                     .build()
@@ -179,7 +183,7 @@ class Media3Clipper(private val context: Context) {
 
                 val fgEffects = speedAndFilterEffects + listOf(
                     Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT)
-                ) + listOfNotNull(captionOverlay)
+                ) + listOfNotNull(buildMotionEffect(state.motionKeyframes)) + listOfNotNull(captionOverlay)
                 val fgItem = EditedMediaItem.Builder(baseClip)
                     .setEffects(Effects(audioProcessors, fgEffects))
                     .build()
@@ -198,7 +202,7 @@ class Media3Clipper(private val context: Context) {
                 // the lower gameplay panel. The facecam layer is a separate crop above it.
                 val gameEffects = speedAndFilterEffects + listOf(
                     Presentation.createForWidthAndHeight(outW, botH, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
-                )
+                ) + listOfNotNull(buildMotionEffect(state.motionKeyframes))
                 val gameItem = EditedMediaItem.Builder(baseClip)
                     .setEffects(Effects(audioProcessors, gameEffects))
                     .build()
@@ -249,12 +253,45 @@ class Media3Clipper(private val context: Context) {
                 }
                 val fx = speedAndFilterEffects + listOf(
                     Presentation.createForWidthAndHeight(outW, outH, layoutConst)
-                ) + listOfNotNull(captionOverlay)
+                ) + listOfNotNull(buildMotionEffect(state.motionKeyframes)) + listOfNotNull(captionOverlay)
                 val singleItem = EditedMediaItem.Builder(baseClip)
                     .setEffects(Effects(audioProcessors, fx))
                     .build()
                 Composition.Builder(EditedMediaItemSequence.Builder(singleItem).build()).build()
             }
+        }
+    }
+
+    /** Animated, timestamp-driven zoom/shake keyframes rendered by Media3 Transformer. */
+    private fun buildMotionEffect(keyframes: List<MotionKeyframe>): Effect? {
+        if (keyframes.isEmpty()) return null
+        val ordered = keyframes.sortedBy { it.timeMs }
+        return MatrixTransformation { presentationTimeUs ->
+            val timeMs = presentationTimeUs / 1000f
+            val active = ordered.lastOrNull {
+                timeMs >= it.timeMs && timeMs <= it.timeMs + it.durationMs.coerceAtLeast(1L)
+            }
+            val matrix = Matrix()
+            if (active != null) {
+                val duration = active.durationMs.coerceAtLeast(1L).toFloat()
+                val progress = ((timeMs - active.timeMs) / duration).coerceIn(0f, 1f)
+                when (active.type) {
+                    MotionKeyframeType.PUNCH_IN -> {
+                        val amount = active.strength.coerceIn(0.02f, 0.18f)
+                        val scale = 1f + amount * (1f - progress) * (1f - progress)
+                        matrix.postScale(scale, scale)
+                    }
+                    MotionKeyframeType.SHAKE -> {
+                        val decay = 1f - progress
+                        val phase = (timeMs - active.timeMs) * 0.075f
+                        val amplitude = active.strength.coerceIn(0.002f, 0.02f) * decay
+                        matrix.postScale(1.035f, 1.035f)
+                        matrix.postTranslate(kotlin.math.sin(phase.toDouble()).toFloat() * amplitude,
+                            kotlin.math.cos(phase.toDouble() * 1.3).toFloat() * amplitude)
+                    }
+                }
+            }
+            matrix
         }
     }
 

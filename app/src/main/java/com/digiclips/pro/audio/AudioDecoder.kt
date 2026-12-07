@@ -33,7 +33,7 @@ object AudioDecoder {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         val binRms = ArrayList<Float>(128)
-        val binDurationSec = 5
+        val binDurationSec = 1
         val binSampleTarget = 16000 * binDurationSec
         var binSumSq = 0.0
         var binSampleCount = 0
