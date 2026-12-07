@@ -50,7 +50,7 @@ import com.digiclips.pro.editor.VideoFilterPreset
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
 
-data class WordCue(val word: String, val startUs: Long, val endUs: Long)
+data class WordCue(val word: String, val startUs: Long, val endUs: Long, val isEstimatedTiming: Boolean = false)
 
 @UnstableApi
 class Media3Clipper(private val context: Context) {
@@ -333,19 +333,45 @@ class Media3Clipper(private val context: Context) {
                             val raw = cues[idx].word
                             (if (state.forceUppercase) raw.uppercase() else raw) to (idx == activeIdx)
                         }
-                        textPaint.textSize = baseSize
+                        val maxSafeW = w * 0.84f // 8% left & right safe-zone margins
                         val fullLine = words.joinToString(" ") { it.first }
-                        val totalW = textPaint.measureText(fullLine) * if (state.captionAnimation == CaptionAnimation.POP_BOUNCE) 1.08f else 1.0f
-                        bgPaint.color = state.captionBgColorHex.toInt()
-                        val boxRect = RectF(w / 2f - totalW / 2f - 28f, cy - baseSize * 1.15f, w / 2f + totalW / 2f + 28f, cy + 22f)
-                        canvas.drawRoundRect(boxRect, 18f, 18f, bgPaint)
+                        var fittedSize = baseSize
+                        textPaint.textSize = fittedSize
+                        var totalW = textPaint.measureText(fullLine)
+                        if (totalW > maxSafeW && totalW > 0f) {
+                            fittedSize *= (maxSafeW / totalW)
+                            textPaint.textSize = fittedSize
+                            totalW = textPaint.measureText(fullLine)
+                        }
+                        val safeCy = cy.coerceIn(h * 0.14f, h * 0.82f)
 
+                        if (state.showCaptionBackground) {
+                            bgPaint.color = state.captionBgColorHex.toInt()
+                            val boxRect = RectF(
+                                (w / 2f - totalW / 2f - 20f).coerceAtLeast(w * 0.06f),
+                                safeCy - fittedSize * 1.1f,
+                                (w / 2f + totalW / 2f + 20f).coerceAtMost(w * 0.94f),
+                                safeCy + fittedSize * 0.35f
+                            )
+                            canvas.drawRoundRect(boxRect, 14f, 14f, bgPaint)
+                        }
+
+                        val strokePaint = Paint(textPaint).apply {
+                            style = Paint.Style.STROKE
+                            strokeWidth = (fittedSize * 0.14f).coerceAtLeast(4f)
+                            color = Color.BLACK
+                            textAlign = Paint.Align.LEFT
+                        }
+                        textPaint.style = Paint.Style.FILL
                         textPaint.textAlign = Paint.Align.LEFT
-                        var cursorX = w / 2f - totalW / 2f
+                        var cursorX = (w / 2f - totalW / 2f).coerceAtLeast(w * 0.08f)
                         words.forEach { (wd, isActive) ->
-                            textPaint.textSize = if (isActive && state.captionAnimation == CaptionAnimation.POP_BOUNCE) baseSize * 1.18f else baseSize
+                            val sz = if (isActive && state.captionAnimation == CaptionAnimation.POP_BOUNCE) fittedSize * 1.15f else fittedSize
+                            textPaint.textSize = sz
+                            strokePaint.textSize = sz
                             textPaint.color = if (isActive) state.activeWordColorHex.toInt() else state.inactiveWordColorHex.toInt()
-                            canvas.drawText(wd, cursorX, cy, textPaint)
+                            canvas.drawText(wd, cursorX, safeCy, strokePaint)
+                            canvas.drawText(wd, cursorX, safeCy, textPaint)
                             cursorX += textPaint.measureText("$wd ")
                         }
                         textPaint.textSize = baseSize

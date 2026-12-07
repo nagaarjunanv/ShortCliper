@@ -35,7 +35,11 @@ import com.digiclips.pro.history.PipelineRunRecord
 import com.digiclips.pro.models.ModelCatalog
 import com.digiclips.pro.models.ModelStorageManager
 import com.digiclips.pro.models.ModelTier
+import com.digiclips.pro.ai.CueClipper
 import com.digiclips.pro.service.ClipPipelineService
+import com.digiclips.pro.service.JobStatus
+import com.digiclips.pro.service.PersistedPipelineJob
+import com.digiclips.pro.service.PipelineJobStore
 import com.digiclips.pro.video.Media3Clipper
 import com.digiclips.pro.video.WordCue
 import kotlinx.coroutines.Dispatchers
@@ -146,17 +150,35 @@ class MainActivity : ComponentActivity() {
                     return true
                 }
 
+                val jobStore = remember { PipelineJobStore(File(context.filesDir, "active_job.json")) }
                 fun startBackgroundPipeline(uri: Uri?, youtubeUrl: String?, label: String, durMs: Long) {
                     if (!verifyRequiredModels()) return
                     homeError = ""
                     ClipPipelineService.resetState()
-                    ClipPipelineService.pendingUri = uri
-                    ClipPipelineService.pendingYoutubeUrl = youtubeUrl
-                    ClipPipelineService.pendingLabel = label
-                    ClipPipelineService.pendingDurationMs = durMs
-                    ClipPipelineService.pendingConfig = genConfig
+                    jobStore.save(
+                        PersistedPipelineJob(
+                            jobId = System.currentTimeMillis().toString(),
+                            sourceUriString = uri?.toString() ?: "",
+                            youtubeUrl = youtubeUrl ?: "",
+                            sourceLabel = label,
+                            durationMs = durMs,
+                            numClips = genConfig.numClips,
+                            clipDurationSec = genConfig.clipDurationSec,
+                            isVertical916 = genConfig.isVertical916,
+                            resolutionName = genConfig.resolution.name,
+                            captionsEnabled = genConfig.captionsEnabled,
+                            captionLanguageName = genConfig.captionLanguage.name,
+                            activeWordColorHex = genConfig.activeWordColorHex,
+                            hookEnabled = genConfig.hookEnabled,
+                            customHookText = genConfig.customHookText,
+                            status = JobStatus.QUEUED,
+                            lastStage = 0
+                        )
+                    )
 
-                    val intent = Intent(context, ClipPipelineService::class.java)
+                    val intent = Intent(context, ClipPipelineService::class.java).apply {
+                        action = ClipPipelineService.ACTION_START_JOB
+                    }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         context.startForegroundService(intent)
                     } else {
@@ -209,8 +231,10 @@ class MainActivity : ComponentActivity() {
                         currentStage = pipelineState.stage,
                         stageMessage = pipelineState.message.ifBlank { "Running in background..." },
                         onCancel = {
-                            context.stopService(Intent(context, ClipPipelineService::class.java))
-                            ClipPipelineService.resetState()
+                            val cancelIntent = Intent(context, ClipPipelineService::class.java).apply {
+                                action = ClipPipelineService.ACTION_CANCEL_JOB
+                            }
+                            context.startService(cancelIntent)
                             screen = Screen.HOME
                         }
                     )
@@ -221,10 +245,7 @@ class MainActivity : ComponentActivity() {
                             if (f != null && f.exists()) clipper.saveExistingFileToMovies(f) else "Not rendered"
                         },
                         onExportSrt = { item ->
-                            val stUs = item.candidate.editorState.startMs * 1000L
-                            val enUs = item.candidate.editorState.endMs * 1000L
-                            val rel = cues.filter { it.startUs in stUs..enUs }
-                                .map { WordCue(it.word, (it.startUs - stUs).coerceAtLeast(0L), (it.endUs - stUs).coerceAtLeast(100_000L)) }
+                            val rel = CueClipper.clipCuesToWindow(cues, item.candidate.editorState.startMs, item.candidate.editorState.endMs)
                             if (rel.isEmpty()) {
                                 "No captions to export."
                             } else {
@@ -297,10 +318,7 @@ class MainActivity : ComponentActivity() {
                             cues = editedCues
                             isExporting = true
                             editorStatus = "Rendering 9:16 MP4 via Media3 GPU..."
-                            val clipStartUs = updated.startMs * 1000L
-                            val relCues = editedCues
-                                .filter { it.startUs in clipStartUs..(updated.endMs * 1000L) }
-                                .map { WordCue(it.word, (it.startUs - clipStartUs).coerceAtLeast(0L), (it.endUs - clipStartUs).coerceAtLeast(100_000L)) }
+                            val relCues = CueClipper.clipCuesToWindow(editedCues, updated.startMs, updated.endMs)
                             clipper.exportToMovies(
                                 sourceUri = Uri.parse(updated.sourceUriString),
                                 state = updated,

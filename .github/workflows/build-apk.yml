@@ -1,4 +1,4 @@
-name: Build DigiClips Pro APK
+name: Build & Test DigiClips Pro APK
 
 on:
   push:
@@ -23,21 +23,37 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Download Sherpa-ONNX 2.0.3 Android AAR
+      - name: Download & Verify Sherpa-ONNX 2.0.3 Android AAR
         run: |
           mkdir -p app/libs
           curl -L -f -o app/libs/sherpa-onnx-2.0.3.aar https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar
+          echo "4c766e2e74c9d33d595338c21fe3b305c73ba45d47e96a235675c33142a2ec50  app/libs/sherpa-onnx-2.0.3.aar" | sha256sum -c -
+
+      - name: Decode Release Keystore from Secrets (if configured)
+        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > app/release.keystore
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
 
-      - name: Build Signed Compact Release APK
-        run: gradle assembleRelease --no-daemon
+      - name: Run Unit Tests
+        run: gradle testDebugUnitTest --no-daemon
 
-      - name: Upload APK artifact
+      - name: Build Debug & Release APKs
+        env:
+          DIGICLIPS_KEYSTORE_PATH: ${{ secrets.KEYSTORE_BASE64 != '' && 'release.keystore' || '' }}
+          DIGICLIPS_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          DIGICLIPS_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          DIGICLIPS_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle assembleDebug assembleRelease --no-daemon
+
+      - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: digiclips-pro-release-apk
-          path: app/build/outputs/apk/release/*.apk
+          name: digiclips-pro-apks
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk

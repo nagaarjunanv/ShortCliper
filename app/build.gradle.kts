@@ -13,8 +13,8 @@ android {
         applicationId = "com.digiclips.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 20
-        versionName = "20.0.0"
+        versionCode = 21
+        versionName = "20.1.0-hotfix"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -30,19 +30,24 @@ android {
         }
     }
 
+    val ksPath = System.getenv("DIGICLIPS_KEYSTORE_PATH") ?: ""
+    val ksPass = System.getenv("DIGICLIPS_KEYSTORE_PASSWORD") ?: ""
+    val ksAlias = System.getenv("DIGICLIPS_KEY_ALIAS") ?: ""
+    val keyPass = System.getenv("DIGICLIPS_KEY_PASSWORD") ?: ""
+    val hasReleaseSigning = ksPath.isNotBlank() && file(ksPath).exists() && ksPass.isNotBlank() && ksAlias.isNotBlank() && keyPass.isNotBlank()
+
     signingConfigs {
-        create("persistent") {
-            storeFile = file("digiclips.keystore")
-            storePassword = "digiclips123"
-            keyAlias = "digiclips"
-            keyPassword = "digiclips123"
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = keyPass
+            }
         }
     }
 
     buildTypes {
-        getByName("debug") {
-            signingConfig = signingConfigs.getByName("persistent")
-        }
         getByName("release") {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -50,7 +55,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("persistent")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -61,6 +68,10 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 }
 
@@ -94,4 +105,6 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    testImplementation("junit:junit:4.13.2")
 }

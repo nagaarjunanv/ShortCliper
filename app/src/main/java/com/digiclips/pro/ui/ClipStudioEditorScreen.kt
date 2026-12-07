@@ -522,6 +522,10 @@ fun ClipStudioEditorScreen(
                             Text("Force UPPERCASE Font")
                             Switch(checked = state.forceUppercase, onCheckedChange = { state = state.copy(forceUppercase = it) })
                         }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Caption Background Pill (Optional)")
+                            Switch(checked = state.showCaptionBackground, onCheckedChange = { state = state.copy(showCaptionBackground = it) })
+                        }
                         Button(
                             onClick = { onTranscribe(state) },
                             enabled = !isTranscribing && state.sourceUriString.isNotBlank(),

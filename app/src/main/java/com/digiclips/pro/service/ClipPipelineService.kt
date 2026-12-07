@@ -13,16 +13,15 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.chaquo.python.Python
-import com.digiclips.pro.ai.QwenViralBrain
-import com.digiclips.pro.ai.ViralScorer
+import com.digiclips.pro.ai.*
 import com.digiclips.pro.audio.AudioDecoder
 import com.digiclips.pro.audio.SherpaTranscriber
+import com.digiclips.pro.audio.VadSpeechInterval
 import com.digiclips.pro.editor.*
 import com.digiclips.pro.history.HistoryRepository
 import com.digiclips.pro.history.StageStatusLog
 import com.digiclips.pro.models.ModelCatalog
 import com.digiclips.pro.models.ModelStorageManager
-import com.digiclips.pro.ui.GenerationConfig
 import com.digiclips.pro.ui.RenderedClipItem
 import com.digiclips.pro.video.Media3Clipper
 import com.digiclips.pro.video.WordCue
@@ -32,7 +31,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import kotlin.math.abs
 
 data class PipelineUiState(
     val isRunning: Boolean = false,
@@ -48,14 +46,11 @@ class ClipPipelineService : Service() {
     companion object {
         private const val CHANNEL_ID = "digiclips_pipeline_channel"
         private const val NOTIF_ID = 4041
+        const val ACTION_START_JOB = "com.digiclips.pro.ACTION_START_JOB"
+        const val ACTION_CANCEL_JOB = "com.digiclips.pro.ACTION_CANCEL_JOB"
+
         private val _state = MutableStateFlow(PipelineUiState())
         val state = _state.asStateFlow()
-
-        var pendingUri: Uri? = null
-        var pendingYoutubeUrl: String? = null
-        var pendingDurationMs: Long = 30_000L
-        var pendingLabel: String = "Video"
-        var pendingConfig: GenerationConfig = GenerationConfig()
 
         fun resetState() {
             _state.value = PipelineUiState()
@@ -63,13 +58,28 @@ class ClipPipelineService : Service() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var activeJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile private var cancelRequested = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val jobStore = PipelineJobStore(File(filesDir, "active_job.json"))
+        if (intent?.action == ACTION_CANCEL_JOB) {
+            cancelRequested = true
+            activeJob?.cancel()
+            jobStore.updateStatus(JobStatus.CANCELLED, _state.value.stage)
+            _state.value = PipelineUiState(isRunning = false, error = "Cancelled by user.", finished = true)
+            releaseWakeLock()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        cancelRequested = false
         createChannel()
-        val notif = buildNotification("Analyzing video & picking viral moments...")
+        val notif = buildNotification("Starting 4-step local AI pipeline...")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
@@ -78,43 +88,54 @@ class ClipPipelineService : Service() {
 
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DigiClipsPro::PipelineLock").apply {
-            acquire(15 * 60 * 1000L)
+            acquire(30 * 60 * 1000L)
         }
 
-        serviceScope.launch {
-            runPipeline()
-            releaseWakeLock()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+        activeJob?.cancel()
+        activeJob = serviceScope.launch {
+            try {
+                val persisted = jobStore.load()
+                if (persisted == null) {
+                    _state.value = PipelineUiState(isRunning = false, error = "No persisted job found.", finished = true)
+                } else {
+                    runPersistedJob(persisted, jobStore)
+                }
+            } catch (_: CancellationException) {
+                jobStore.updateStatus(JobStatus.CANCELLED, _state.value.stage)
+            } finally {
+                releaseWakeLock()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
         }
-        return START_NOT_STICKY
+        return START_REDELIVER_INTENT
     }
 
-    private suspend fun runPipeline() {
+    private suspend fun runPersistedJob(job: PersistedPipelineJob, jobStore: PipelineJobStore) {
         val storage = ModelStorageManager(applicationContext)
         val clipper = Media3Clipper(applicationContext)
         val historyRepo = HistoryRepository(applicationContext)
         val brain = QwenViralBrain(applicationContext)
-        val cfg = pendingConfig
         val stageLogs = mutableListOf<StageStatusLog>()
         val dir = storage.modelsDir
 
-        var activeUri = pendingUri
-        var durationMs = pendingDurationMs
-        var sourceLabel = pendingLabel
-        var ytScript = ""
-        val preWindows = mutableListOf<Pair<Long, Long>>()
+        val resolution = runCatching { ExportResolution.valueOf(job.resolutionName) }.getOrDefault(ExportResolution.HD_720)
+        val captionLang = runCatching { CaptionLanguage.valueOf(job.captionLanguageName) }.getOrDefault(CaptionLanguage.TANGLISH)
 
-        // STAGE 1: Import + Heatmap / Script + RMS Audio Peak Scan
-        updateStatus(1, "Analyzing video & picking top ${cfg.numClips} viral moments...")
-        val ytUrl = pendingYoutubeUrl
-        if (!ytUrl.isNullOrBlank()) {
-            updateStatus(1, "Importing ${cfg.resolution.label} stream & captions via yt-dlp...")
+        var activeUri: Uri? = job.sourceUriString.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+        var durationMs = job.durationMs
+        var sourceLabel = job.sourceLabel
+        val heatmapWindows = mutableListOf<Pair<Long, Long>>()
+
+        // STAGE 1: Import (YouTube download if URL)
+        jobStore.updateStatus(JobStatus.RUNNING, 1)
+        updateStatus(1, "Importing video & preparing bounded-memory audio stream...")
+        if (job.youtubeUrl.isNotBlank()) {
             val ytRes = withContext(Dispatchers.IO) {
                 runCatching {
                     val jsonStr = Python.getInstance()
                         .getModule("stream_analyzer")
-                        .callAttr("download_youtube_video", ytUrl, cacheDir.absolutePath, cfg.clipDurationSec, cfg.numClips)
+                        .callAttr("download_youtube_video", job.youtubeUrl, cacheDir.absolutePath, job.clipDurationSec, job.numClips)
                         .toString()
                     JSONObject(jsonStr)
                 }
@@ -122,7 +143,6 @@ class ClipPipelineService : Service() {
             ytRes.onSuccess { obj ->
                 sourceLabel = obj.optString("title", "YouTube Video")
                 durationMs = obj.optLong("duration_sec", 60L) * 1000L
-                ytScript = obj.optString("transcript_script", "")
                 val localPath = obj.optString("local_path", "")
                 if (localPath.isNotBlank() && File(localPath).exists()) {
                     activeUri = Uri.fromFile(File(localPath))
@@ -131,7 +151,7 @@ class ClipPipelineService : Service() {
                 if (cands != null) {
                     for (i in 0 until cands.length()) {
                         val c = cands.getJSONObject(i)
-                        preWindows += c.optLong("start_ms") to c.optLong("end_ms")
+                        heatmapWindows += c.optLong("start_ms") to c.optLong("end_ms")
                     }
                 }
             }.onFailure { err ->
@@ -141,244 +161,183 @@ class ClipPipelineService : Service() {
 
         val targetUri = activeUri
         if (targetUri == null) {
-            _state.value = PipelineUiState(isRunning = false, error = "No valid video file or YouTube download failed.", finished = true)
+            jobStore.updateStatus(JobStatus.FAILED, 1)
+            _state.value = PipelineUiState(isRunning = false, error = "No valid video source available.", finished = true)
             return
         }
 
-        updateStatus(1, "Scanning audio energy peaks across ${durationMs / 1000}s video...")
-        var pcmSamples = FloatArray(0)
-        val step1Audio = withContext(Dispatchers.IO) {
-            runCatching {
-                pcmSamples = AudioDecoder.decodeTo16kMonoFloat(
-                    applicationContext, targetUri, 0L, minOf(durationMs, 10 * 60_000L)
-                )
-            }
-        }
-        if (preWindows.isEmpty() && pcmSamples.isNotEmpty()) {
-            preWindows += ViralScorer.findAudioEnergyWindows(pcmSamples, durationMs, cfg.clipDurationSec, cfg.numClips)
-        }
-        if (step1Audio.isSuccess && pcmSamples.isNotEmpty()) {
-            stageLogs += StageStatusLog(
-                "1. Import & Pre-Filter",
-                true,
-                "Scanned ${pcmSamples.size / 16000}s audio • Found ${preWindows.size} peak window(s)"
-            )
-        } else {
-            stageLogs += StageStatusLog("1. Import & Pre-Filter", false, step1Audio.exceptionOrNull()?.message ?: "No audio decoded")
-        }
-
-        // STAGE 2: Transcribe Audio with Silero VAD + Whisper INT8
-        updateStatus(2, "Transcribing speech with Silero VAD + Whisper (${cfg.captionLanguage.label})...")
+        // STAGE 1 & 2 COMBINED STREAMING: Decode complete audio in 60s chunks (no 10-minute cap!) -> RMS bins + Silero VAD + Whisper
+        jobStore.updateStatus(JobStatus.RUNNING, 2)
+        updateStatus(2, "Streaming audio chunks -> Silero VAD + Whisper (${captionLang.label})...")
+        var energySummary = com.digiclips.pro.audio.AudioEnergySummary(5, FloatArray(0), 0)
         var allCues: List<WordCue> = emptyList()
-        val step2Res = withContext(Dispatchers.IO) {
+        var vadIntervals: List<VadSpeechInterval> = emptyList()
+        var exactTimestamps = false
+
+        val transcriber = buildBestTranscriber(dir)
+        val langCode = if (captionLang == CaptionLanguage.TAMIL) "ta" else "en"
+
+        val streamRes = withContext(Dispatchers.IO) {
             runCatching {
-                val useSmall = File(dir, "small-encoder.int8.onnx").exists() &&
-                    File(dir, "small-decoder.int8.onnx").exists() &&
-                    File(dir, "small-tokens.txt").exists()
-                val useBase = File(dir, "base-encoder.int8.onnx").exists() &&
-                    File(dir, "base-decoder.int8.onnx").exists() &&
-                    File(dir, "base-tokens.txt").exists()
-                val transcriber = when {
-                    useSmall -> SherpaTranscriber(
-                        File(dir, "silero_vad.onnx").absolutePath,
-                        File(dir, "small-encoder.int8.onnx").absolutePath,
-                        File(dir, "small-decoder.int8.onnx").absolutePath,
-                        File(dir, "small-tokens.txt").absolutePath
-                    )
-                    useBase -> SherpaTranscriber(
-                        File(dir, "silero_vad.onnx").absolutePath,
-                        File(dir, "base-encoder.int8.onnx").absolutePath,
-                        File(dir, "base-decoder.int8.onnx").absolutePath,
-                        File(dir, "base-tokens.txt").absolutePath
-                    )
-                    else -> SherpaTranscriber(
-                        File(dir, "silero_vad.onnx").absolutePath,
-                        File(dir, "tiny-encoder.int8.onnx").absolutePath,
-                        File(dir, "tiny-decoder.int8.onnx").absolutePath,
-                        File(dir, "tiny-tokens.txt").absolutePath
-                    )
+                val session = if (transcriber.isReady()) transcriber.createStreamingSession(langCode) else null
+                try {
+                    energySummary = AudioDecoder.stream16kMonoChunks(
+                        context = applicationContext,
+                        uri = targetUri,
+                        startMs = 0L,
+                        endMs = Long.MAX_VALUE,
+                        chunkDurationSec = 60,
+                        shouldCancel = { cancelRequested }
+                    ) { chunkStartSample, pcmChunk ->
+                        session?.acceptChunk(chunkStartSample, pcmChunk)
+                    }
+                    if (session != null) {
+                        val out = session.finish()
+                        allCues = out.cues
+                        vadIntervals = out.vadIntervals
+                        exactTimestamps = out.usedExactTokenTimestamps
+                    }
+                } finally {
+                    session?.close()
                 }
-                val langCode = if (cfg.captionLanguage == CaptionLanguage.TAMIL) "ta" else "en"
-                transcriber.transcribeToWordCues(pcmSamples, langCode)
             }
         }
-        step2Res.onSuccess {
-            allCues = it
-            stageLogs += StageStatusLog("2. Transcribe Audio", it.isNotEmpty(), "Extracted ${it.size} deduplicated word cues")
-        }.onFailure {
-            stageLogs += StageStatusLog("2. Transcribe Audio", false, it.message ?: "Transcription failed")
+
+        if (streamRes.isSuccess && energySummary.totalDecodedSec > 0) {
+            stageLogs += StageStatusLog("1. Import & Audio Scan", true, "Streamed ${energySummary.totalDecodedSec}s audio in bounded 60s chunks")
+            val timingNote = if (exactTimestamps) "exact token timestamps" else "estimated VAD-segment timing"
+            stageLogs += StageStatusLog("2. Transcribe Audio", allCues.isNotEmpty(), "Extracted ${allCues.size} word cues ($timingNote)")
+        } else {
+            stageLogs += StageStatusLog("1. Import & Audio Scan", false, streamRes.exceptionOrNull()?.message ?: "Audio stream failed")
+            stageLogs += StageStatusLog("2. Transcribe Audio", false, "Skipped due to audio error")
         }
 
-        // STAGE 3: AI Viral Brain analyzing script + transparent multi-signal scoring
-        updateStatus(3, "AI Brain analyzing full video script for top ${cfg.numClips} viral moments...")
+        val audioEnergyWindows = if (heatmapWindows.isNotEmpty()) {
+            heatmapWindows
+        } else {
+            ViralScorer.findAudioEnergyWindowsFromBins(
+                energySummary.binRmsValues, energySummary.binDurationSec, durationMs, job.clipDurationSec, job.numClips
+            )
+        }
+
+        // STAGE 3: Chunked Full-Transcript Qwen 3 Candidate Generation + Global Reranking
+        jobStore.updateStatus(JobStatus.RUNNING, 3)
+        updateStatus(3, "AI Brain analyzing full transcript chunks & globally reranking...")
         val activeId = storage.getActiveModelId()
         val llmModel = ModelCatalog.models.firstOrNull { it.id == activeId }
-        val candidates = mutableListOf<GeneratedClipCandidate>()
-        val clipMs = cfg.clipDurationSec * 1000L
+        val rawProposals = mutableListOf<RawClipProposal>()
 
         val step3Res = withContext(Dispatchers.IO) {
             runCatching {
                 requireNotNull(llmModel) { "No Qwen 3 model selected" }
-                val scriptForLlm = if (ytScript.isNotBlank()) {
-                    ytScript
-                } else if (allCues.isNotEmpty()) {
-                    val sb = StringBuilder()
-                    val byBucket = allCues.groupBy { (it.startUs / 15_000_000L) * 15L }
-                    byBucket.entries.sortedBy { it.key }.take(10).forEach { (sec, words) ->
-                        sb.append("[${sec}s-${sec + 15}s] ${words.joinToString(" ") { it.word }.take(110)}\n")
-                    }
-                    sb.toString()
-                } else {
-                    "[0s-${durationMs / 1000}s] Video clip."
-                }
+                val chunks = TranscriptChunker.buildChunks(allCues, maxCharsPerChunk = 1400, overlapBuckets = 1)
+                require(chunks.isNotEmpty()) { "Empty transcript" }
 
                 brain.init(File(dir, llmModel.files.first().fileName).absolutePath)
-                val rawReply = brain.selectViralSegments(
-                    timestampedTranscript = scriptForLlm,
-                    numClips = cfg.numClips,
-                    targetClipSec = cfg.clipDurationSec,
-                    languageHint = cfg.captionLanguage.label
-                )
-                brain.closeSafely()
-
-                val arrStart = rawReply.indexOf("[")
-                val arrEnd = rawReply.lastIndexOf("]")
-                val jsonArr = if (arrStart >= 0 && arrEnd > arrStart) {
-                    JSONArray(rawReply.substring(arrStart, arrEnd + 1))
-                } else {
-                    error("Non-JSON reply: ${rawReply.take(60)}")
-                }
-
-                for (i in 0 until minOf(jsonArr.length(), cfg.numClips)) {
-                    val o = jsonArr.getJSONObject(i)
-                    var st = (o.optLong("start_sec", preWindows.getOrNull(i)?.first?.div(1000L) ?: (i * cfg.clipDurationSec.toLong())) * 1000L)
-                        .coerceIn(0L, (durationMs - 2000L).coerceAtLeast(0L))
-                    if (candidates.any { abs(it.editorState.startMs - st) < (clipMs * 0.5).toLong() }) {
-                        st = preWindows.getOrNull(i)?.first ?: ((i * (durationMs / cfg.numClips.coerceAtLeast(1))).coerceIn(0L, (durationMs - 2000L).coerceAtLeast(0L)))
+                try {
+                    chunks.forEachIndexed { idx, chunk ->
+                        if (cancelRequested) throw CancellationException()
+                        updateStatus(3, "AI Brain scanning transcript chunk ${idx + 1}/${chunks.size} (${chunk.startSec}s-${chunk.endSec}s)...")
+                        val reply = brain.selectViralSegments(
+                            timestampedTranscript = chunk.formattedText,
+                            numClips = job.numClips,
+                            targetClipSec = job.clipDurationSec,
+                            languageHint = captionLang.label
+                        )
+                        val arrStart = reply.indexOf("[")
+                        val arrEnd = reply.lastIndexOf("]")
+                        if (arrStart >= 0 && arrEnd > arrStart) {
+                            val jsonArr = JSONArray(reply.substring(arrStart, arrEnd + 1))
+                            for (i in 0 until jsonArr.length()) {
+                                val o = jsonArr.getJSONObject(i)
+                                val stMs = o.optLong("start_sec", chunk.startSec) * 1000L
+                                val enMs = o.optLong("end_sec", (stMs / 1000L) + job.clipDurationSec) * 1000L
+                                rawProposals += RawClipProposal(
+                                    startMs = stMs,
+                                    endMs = enMs,
+                                    hookHeadline = job.customHookText.ifBlank { o.optString("hook_headline", "WAIT FOR THIS! 😱🔥") },
+                                    llmScore = o.optInt("viral_score", 80).coerceIn(0, 100),
+                                    summary = o.optString("summary", "Highlight segment."),
+                                    whyViral = o.optString("why_viral", "Strong spoken hook.")
+                                )
+                            }
+                        }
                     }
-                    val en = (st + clipMs).coerceAtMost(durationMs).coerceAtLeast(st + 2000L).coerceAtMost(durationMs)
-                    val hook = cfg.customHookText.ifBlank { o.optString("hook_headline", "WAIT FOR THIS! 😱🔥") }
-                    val qwenRawScore = o.optInt("viral_score", 84)
-                    val scored = ViralScorer.scoreClip(pcmSamples, allCues, st, en, qwenRawScore)
-
-                    candidates += GeneratedClipCandidate(
-                        index = i + 1,
-                        editorState = ClipEditorState(
-                            sourceUriString = targetUri.toString(),
-                            clipTitle = "Viral Clip #${i + 1}",
-                            totalDurationMs = durationMs.coerceAtLeast(1000L),
-                            windowMinMs = st,
-                            windowMaxMs = en,
-                            startMs = st,
-                            endMs = en,
-                            isVertical916 = cfg.isVertical916,
-                            resolution = cfg.resolution,
-                            hookBannerEnabled = cfg.hookEnabled,
-                            hookText = hook,
-                            captionsEnabled = cfg.captionsEnabled,
-                            captionLanguage = cfg.captionLanguage,
-                            activeWordColorHex = cfg.activeWordColorHex
-                        ),
-                        viralScore = scored.totalScore,
-                        summary = o.optString("summary", "Peak highlight from ${st / 1000}s to ${en / 1000}s."),
-                        whyViral = "${o.optString("why_viral", "Strong hook.")} (${scored.reasonBreakdown})",
-                        hashtags = "#Shorts #Viral #Trending #Reels"
-                    )
-                }
-            }
-        }
-        brain.closeSafely()
-
-        // Always guarantee exact cfg.numClips distinct clips by topping up from RMS audio-energy / heatmap windows
-        if (candidates.size < cfg.numClips) {
-            val topUpPool = if (preWindows.isNotEmpty()) preWindows else ViralScorer.findAudioEnergyWindows(pcmSamples, durationMs, cfg.clipDurationSec, cfg.numClips)
-            for ((st, en) in topUpPool) {
-                if (candidates.size >= cfg.numClips) break
-                if (candidates.none { abs(it.editorState.startMs - st) < 4000L }) {
-                    val idx = candidates.size
-                    val scored = ViralScorer.scoreClip(pcmSamples, allCues, st, en, null)
-                    val firstWords = allCues.filter { it.startUs in (st * 1000L)..(en * 1000L) }.take(5).joinToString(" ") { it.word }.uppercase()
-                    val autoHook = cfg.customHookText.ifBlank { if (firstWords.isNotBlank()) "$firstWords 🔥" else "PEAK MOMENT #${idx + 1} 😱" }
-                    candidates += GeneratedClipCandidate(
-                        index = idx + 1,
-                        editorState = ClipEditorState(
-                            sourceUriString = targetUri.toString(),
-                            clipTitle = "Viral Clip #${idx + 1}",
-                            totalDurationMs = durationMs.coerceAtLeast(1000L),
-                            windowMinMs = st,
-                            windowMaxMs = en,
-                            startMs = st,
-                            endMs = en,
-                            isVertical916 = cfg.isVertical916,
-                            resolution = cfg.resolution,
-                            hookBannerEnabled = cfg.hookEnabled,
-                            hookText = autoHook,
-                            captionsEnabled = cfg.captionsEnabled,
-                            captionLanguage = cfg.captionLanguage,
-                            activeWordColorHex = cfg.activeWordColorHex
-                        ),
-                        viralScore = scored.totalScore,
-                        summary = "High-energy moment from ${st / 1000}s to ${en / 1000}s.",
-                        whyViral = scored.reasonBreakdown,
-                        hashtags = "#Shorts #Viral #Trending #Reels"
-                    )
+                } finally {
+                    brain.closeSafely()
                 }
             }
         }
 
-        if (step3Res.isSuccess && candidates.isNotEmpty()) {
-            stageLogs += StageStatusLog("3. AI Viral Brain", true, "Qwen 3 + Multi-Signal Scorer delivered ${candidates.size}/${cfg.numClips} distinct clip(s)")
-        } else {
-            val errReason = step3Res.exceptionOrNull()?.message ?: "Fallback"
-            stageLogs += StageStatusLog("3. AI Viral Brain", false, "Audio-energy peaks used ($errReason)")
-            val windows = if (preWindows.isNotEmpty()) preWindows.take(cfg.numClips) else listOf(0L to clipMs.coerceAtMost(durationMs))
-            windows.forEachIndexed { idx, (st, en) ->
-                val scored = ViralScorer.scoreClip(pcmSamples, allCues, st, en, null)
-                val firstWords = allCues.filter { it.startUs in (st * 1000L)..(en * 1000L) }.take(5).joinToString(" ") { it.word }.uppercase()
-                val autoHook = cfg.customHookText.ifBlank { if (firstWords.isNotBlank()) "$firstWords 🔥" else "PEAK MOMENT #${idx + 1} 😱" }
-                candidates += GeneratedClipCandidate(
-                    index = idx + 1,
-                    editorState = ClipEditorState(
-                        sourceUriString = targetUri.toString(),
-                        clipTitle = "Clip #${idx + 1}",
-                        totalDurationMs = durationMs.coerceAtLeast(1000L),
-                        windowMinMs = st,
-                        windowMaxMs = en,
-                        startMs = st,
-                        endMs = en,
-                        isVertical916 = cfg.isVertical916,
-                        resolution = cfg.resolution,
-                        hookBannerEnabled = cfg.hookEnabled,
-                        hookText = autoHook,
-                        captionsEnabled = cfg.captionsEnabled,
-                        captionLanguage = cfg.captionLanguage,
-                        activeWordColorHex = cfg.activeWordColorHex
-                    ),
-                    viralScore = scored.totalScore,
-                    summary = "High-energy audio peak from ${st / 1000}s to ${en / 1000}s.",
-                    whyViral = scored.reasonBreakdown,
-                    hashtags = "#Shorts #Viral #Trending"
-                )
-            }
+        // Top up proposals with audio energy / heatmap windows if Qwen returned fewer than job.numClips
+        audioEnergyWindows.forEachIndexed { idx, (st, en) ->
+            val firstWords = CueClipper.clipCuesToWindow(allCues, st, en).take(5).joinToString(" ") { it.word }.uppercase()
+            val autoHook = job.customHookText.ifBlank { if (firstWords.isNotBlank()) "$firstWords 🔥" else "PEAK MOMENT #${idx + 1} 😱" }
+            rawProposals += RawClipProposal(
+                startMs = st,
+                endMs = en,
+                hookHeadline = autoHook,
+                llmScore = null,
+                summary = "High-energy moment from ${st / 1000}s to ${en / 1000}s.",
+                whyViral = "Selected via RMS audio energy peak."
+            )
         }
 
-        // Free PCM buffer before GPU video encoding
-        pcmSamples = FloatArray(0)
-        System.gc()
+        // Refine boundaries (honour start_sec/end_sec, snap to VAD, enforce duration limits, deduplicate overlaps)
+        val refinedClips = ClipBoundarySelector.refineAndSelectDistinct(
+            proposals = rawProposals,
+            vadIntervals = vadIntervals,
+            videoDurationMs = durationMs,
+            targetDurationMs = job.clipDurationSec * 1000L,
+            maxClips = job.numClips
+        )
 
-        // STAGE 4: Render each clip with live sub-step status matching reference recording
+        val candidates = refinedClips.mapIndexed { idx, prop ->
+            val scored = ViralScorer.scoreClipFromBins(
+                energySummary.binRmsValues, energySummary.binDurationSec, allCues, prop.startMs, prop.endMs, prop.llmScore
+            )
+            GeneratedClipCandidate(
+                index = idx + 1,
+                editorState = ClipEditorState(
+                    sourceUriString = targetUri.toString(),
+                    clipTitle = "Viral Clip #${idx + 1}",
+                    totalDurationMs = durationMs.coerceAtLeast(1000L),
+                    windowMinMs = prop.startMs,
+                    windowMaxMs = prop.endMs,
+                    startMs = prop.startMs,
+                    endMs = prop.endMs,
+                    isVertical916 = job.isVertical916,
+                    resolution = resolution,
+                    hookBannerEnabled = job.hookEnabled,
+                    hookText = prop.hookHeadline,
+                    captionsEnabled = job.captionsEnabled,
+                    captionLanguage = captionLang,
+                    activeWordColorHex = job.activeWordColorHex
+                ),
+                viralScore = scored.totalScore,
+                summary = prop.summary,
+                whyViral = "${prop.whyViral} (${scored.reasonBreakdown})",
+                hashtags = "#Shorts #Viral #Trending #Reels"
+            )
+        }
+
+        val llmCount = refinedClips.count { it.llmScore != null }
+        stageLogs += StageStatusLog(
+            "3. AI Viral Brain",
+            step3Res.isSuccess && llmCount > 0,
+            if (llmCount > 0) "Reranked $llmCount AI + ${candidates.size - llmCount} audio-peak clip(s)" else "Fallback audio-peak selection (${step3Res.exceptionOrNull()?.message ?: "no LLM picks"})"
+        )
+
+        // STAGE 4: Render each clip with interval-intersected relative cues
+        jobStore.updateStatus(JobStatus.RUNNING, 4)
         val outItems = mutableListOf<RenderedClipItem>()
         var renderSuccessCount = 0
         var lastRenderErr = ""
         candidates.forEachIndexed { idx, cand ->
-            val ratioText = if (cfg.isVertical916) "9:16" else "16:9"
-            updateStatus(4, "Clip ${idx + 1} of ${candidates.size}: Rendering $ratioText (${cfg.resolution.label}) clip with blurred background & captions...")
-            val clipStartUs = cand.editorState.startMs * 1000L
-            val clipEndUs = cand.editorState.endMs * 1000L
-            val relCues = allCues
-                .filter { it.startUs in clipStartUs..clipEndUs }
-                .map { WordCue(it.word, (it.startUs - clipStartUs).coerceAtLeast(0L), (it.endUs - clipStartUs).coerceAtLeast(100_000L)) }
-
+            if (cancelRequested) throw CancellationException()
+            val ratioText = if (job.isVertical916) "9:16" else "16:9"
+            updateStatus(4, "Clip ${idx + 1} of ${candidates.size}: Rendering $ratioText (${resolution.label})...")
+            val relCues = CueClipper.clipCuesToWindow(allCues, cand.editorState.startMs, cand.editorState.endMs)
             val renderRes = runCatching {
                 clipper.renderClipToCacheSuspend(targetUri, cand.editorState, relCues, idx + 1).absolutePath
             }
@@ -393,10 +352,11 @@ class ClipPipelineService : Service() {
         stageLogs += StageStatusLog(
             "4. Editing & Put Captions",
             renderSuccessCount > 0,
-            if (renderSuccessCount > 0) "Rendered $renderSuccessCount/${candidates.size} MP4 clips (${cfg.resolution.label})" else "Render failed: $lastRenderErr"
+            if (renderSuccessCount > 0) "Rendered $renderSuccessCount/${candidates.size} MP4 clips (${resolution.label})" else "Render failed: $lastRenderErr"
         )
 
         historyRepo.saveRun(sourceLabel, stageLogs, outItems, allCues)
+        jobStore.updateStatus(JobStatus.COMPLETED, 4)
         _state.value = PipelineUiState(
             isRunning = false,
             stage = 4,
@@ -405,6 +365,35 @@ class ClipPipelineService : Service() {
             completedCues = allCues,
             finished = true
         )
+    }
+
+    private fun buildBestTranscriber(dir: File): SherpaTranscriber {
+        val useSmall = File(dir, "small-encoder.int8.onnx").exists() &&
+            File(dir, "small-decoder.int8.onnx").exists() &&
+            File(dir, "small-tokens.txt").exists()
+        val useBase = File(dir, "base-encoder.int8.onnx").exists() &&
+            File(dir, "base-decoder.int8.onnx").exists() &&
+            File(dir, "base-tokens.txt").exists()
+        return when {
+            useSmall -> SherpaTranscriber(
+                File(dir, "silero_vad.onnx").absolutePath,
+                File(dir, "small-encoder.int8.onnx").absolutePath,
+                File(dir, "small-decoder.int8.onnx").absolutePath,
+                File(dir, "small-tokens.txt").absolutePath
+            )
+            useBase -> SherpaTranscriber(
+                File(dir, "silero_vad.onnx").absolutePath,
+                File(dir, "base-encoder.int8.onnx").absolutePath,
+                File(dir, "base-decoder.int8.onnx").absolutePath,
+                File(dir, "base-tokens.txt").absolutePath
+            )
+            else -> SherpaTranscriber(
+                File(dir, "silero_vad.onnx").absolutePath,
+                File(dir, "tiny-encoder.int8.onnx").absolutePath,
+                File(dir, "tiny-decoder.int8.onnx").absolutePath,
+                File(dir, "tiny-tokens.txt").absolutePath
+            )
+        }
     }
 
     private fun updateStatus(stage: Int, msg: String) {
@@ -435,6 +424,8 @@ class ClipPipelineService : Service() {
     }
 
     override fun onDestroy() {
+        cancelRequested = true
+        activeJob?.cancel()
         releaseWakeLock()
         serviceScope.cancel()
         super.onDestroy()

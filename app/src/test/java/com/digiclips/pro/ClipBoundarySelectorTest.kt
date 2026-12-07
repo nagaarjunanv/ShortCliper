@@ -1,0 +1,36 @@
+package com.digiclips.pro
+
+import com.digiclips.pro.ai.ClipBoundarySelector
+import com.digiclips.pro.ai.RawClipProposal
+import com.digiclips.pro.audio.VadSpeechInterval
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ClipBoundarySelectorTest {
+    @Test
+    fun honoursStartEndSnapsToVadAndRemovesOverlaps() {
+        val vad = listOf(
+            VadSpeechInterval(10_000L, 14_000L),
+            VadSpeechInterval(14_500L, 38_000L),
+            VadSpeechInterval(60_000L, 88_000L)
+        )
+        val proposals = listOf(
+            RawClipProposal(11_200L, 37_100L, "Hook 1", 92, "Sum 1", "Why 1"),
+            RawClipProposal(12_000L, 36_000L, "Dup 1", 85, "Dup", "Overlap"),
+            RawClipProposal(61_000L, 87_200L, "Hook 2", 88, "Sum 2", "Why 2")
+        )
+        val selected = ClipBoundarySelector.refineAndSelectDistinct(
+            proposals = proposals,
+            vadIntervals = vad,
+            videoDurationMs = 120_000L,
+            targetDurationMs = 30_000L,
+            maxClips = 2
+        )
+        assertEquals(2, selected.size)
+        assertEquals(10_000L, selected[0].startMs)
+        assertEquals(38_000L, selected[0].endMs)
+        assertEquals(60_000L, selected[1].startMs)
+        assertTrue(ClipBoundarySelector.overlapRatio(selected[0].startMs, selected[0].endMs, selected[1].startMs, selected[1].endMs) == 0.0)
+    }
+}

@@ -10,136 +10,87 @@ import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
 import java.io.File
 
-class SherpaTranscriber(
-    private val vadModelPath: String,
-    private val whisperEncoderPath: String,
-    private val whisperDecoderPath: String,
-    private val whisperTokensPath: String
-) {
-    fun isReady(): Boolean = listOf(vadModelPath, whisperEncoderPath, whisperDecoderPath, whisperTokensPath)
-        .all { File(it).exists() }
+data class VadSpeechInterval(val startMs: Long, val endMs: Long)
 
-    fun transcribeToWordCues(samples16k: FloatArray, language: String = "en"): List<WordCue> {
-        if (!isReady() || samples16k.isEmpty()) return emptyList()
+data class TranscriptionOutput(
+    val cues: List<WordCue>,
+    val vadIntervals: List<VadSpeechInterval>,
+    val usedExactTokenTimestamps: Boolean
+)
 
-        val vadConfig = VadModelConfig(
-            sileroVadModelConfig = SileroVadModelConfig(
-                model = vadModelPath,
-                threshold = 0.35f,
-                minSilenceDuration = 0.18f,
-                minSpeechDuration = 0.20f,
-                windowSize = 512,
-                maxSpeechDuration = 3.5f
-            ),
-            sampleRate = 16000,
-            numThreads = 2,
-            provider = "cpu",
-            debug = false
-        )
-        val vad = Vad(assetManager = null, config = vadConfig)
+/**
+ * Pure Kotlin timing & deduplication helpers (unit-tested without JNI).
+ */
+object SherpaTimingHelper {
+    fun buildWordCuesFromResult(
+        text: String,
+        tokens: Array<String>,
+        timestamps: FloatArray,
+        segStartSample: Long,
+        segSampleCount: Int
+    ): Pair<List<WordCue>, Boolean> {
+        val segStartUs = (segStartSample * 1_000_000L) / 16000L
+        val segDurUs = ((segSampleCount.toLong() * 1_000_000L) / 16000L).coerceAtLeast(250_000L)
 
-        val whisperLang = if (language.isBlank()) "en" else language
-        val whisperConfig = OfflineWhisperModelConfig(
-            encoder = whisperEncoderPath,
-            decoder = whisperDecoderPath,
-            language = whisperLang,
-            task = "transcribe"
-        )
-        val modelConfig = OfflineModelConfig(
-            whisper = whisperConfig,
-            tokens = whisperTokensPath,
-            numThreads = 4,
-            provider = "cpu",
-            debug = false
-        )
-        val recognizer = OfflineRecognizer(
-            assetManager = null,
-            config = OfflineRecognizerConfig(modelConfig = modelConfig)
-        )
+        // 1. Prefer REAL token timestamps emitted by Sherpa-ONNX 2.0.3 when present and non-zero
+        val hasRealTimestamps = tokens.isNotEmpty() &&
+            timestamps.size == tokens.size &&
+            timestamps.any { it > 0.001f }
 
-        val cues = mutableListOf<WordCue>()
-        val windowSize = 512
-        var offset = 0
-        while (offset + windowSize <= samples16k.size) {
-            vad.acceptWaveform(samples16k.copyOfRange(offset, offset + windowSize))
-            offset += windowSize
-            while (!vad.empty()) {
-                val seg = vad.front()
-                vad.pop()
-                cues += decodeSegmentToWords(recognizer, seg.samples, seg.start)
-            }
-        }
-        vad.flush()
-        while (!vad.empty()) {
-            val seg = vad.front()
-            vad.pop()
-            cues += decodeSegmentToWords(recognizer, seg.samples, seg.start)
-        }
-
-        if (cues.isEmpty()) {
-            val chunkSamples = 16000 * 15
-            var pos = 0
-            while (pos < samples16k.size) {
-                val end = minOf(samples16k.size, pos + chunkSamples)
-                if (end - pos > 8000) {
-                    cues += decodeSegmentToWords(recognizer, samples16k.copyOfRange(pos, end), pos.toLong())
+        if (hasRealTimestamps) {
+            val words = mutableListOf<WordCue>()
+            val current = StringBuilder()
+            var wordStartUs = segStartUs
+            for (i in tokens.indices) {
+                val tok = tokens[i]
+                if (tok.startsWith("<|") && tok.endsWith("|>")) continue
+                val tsUs = segStartUs + (timestamps[i] * 1_000_000f).toLong()
+                val startsNew = tok.startsWith(" ") || current.isEmpty()
+                if (startsNew && current.isNotEmpty()) {
+                    val w = current.toString().trim()
+                    if (w.isNotBlank()) {
+                        words += WordCue(w, wordStartUs, tsUs.coerceAtLeast(wordStartUs + 80_000L), isEstimatedTiming = false)
+                    }
+                    current.clear()
+                    wordStartUs = tsUs
+                } else if (current.isEmpty()) {
+                    wordStartUs = tsUs
                 }
-                pos = end
+                current.append(tok)
             }
+            if (current.isNotBlank()) {
+                val endUs = (segStartUs + segDurUs).coerceAtLeast(wordStartUs + 120_000L)
+                words += WordCue(current.toString().trim(), wordStartUs, endUs, isEstimatedTiming = false)
+            }
+            return deduplicateRepeatedWords(words) to true
         }
 
-        vad.release()
-        recognizer.release()
-        return deduplicateRepeatedWords(cues)
-    }
-
-    private fun decodeSegmentToWords(
-        recognizer: OfflineRecognizer,
-        segSamples: FloatArray,
-        startSampleIdx: Long
-    ): List<WordCue> {
-        if (segSamples.isEmpty()) return emptyList()
-        val stream = recognizer.createStream()
-        stream.acceptWaveform(segSamples, 16000)
-        recognizer.decode(stream)
-        val res = recognizer.getResult(stream)
-        stream.release()
-
-        // Strip Whisper bracketed hallucinations like [Music], (Laughter), etc.
-        val cleaned = res.text
-            .replace(Regex("\\[.*?\\]|\\(.*?\\)"), " ")
-            .trim()
-        if (cleaned.isBlank()) return emptyList()
+        // 2. Fallback: Character-length weighted timing across the VAD segment, explicitly flagged isEstimatedTiming = true
+        val cleaned = text.replace(Regex("\\[.*?\\]|\\(.*?\\)"), " ").trim()
+        if (cleaned.isBlank()) return emptyList<WordCue>() to false
 
         val rawWords = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
-        if (rawWords.isEmpty()) return emptyList()
-
-        // Collapse immediate stutters/repeats inside the segment (e.g., "the the the" -> "the")
         val deduped = mutableListOf<String>()
         for (w in rawWords) {
             val norm = w.lowercase().trim(',', '.', '!', '?')
             val prevNorm = deduped.lastOrNull()?.lowercase()?.trim(',', '.', '!', '?')
-            if (norm.isNotBlank() && norm != prevNorm) {
-                deduped += w
-            }
+            if (norm.isNotBlank() && norm != prevNorm) deduped += w
         }
-        if (deduped.isEmpty()) return emptyList()
+        if (deduped.isEmpty()) return emptyList<WordCue>() to false
 
-        val segStartUs = (startSampleIdx * 1_000_000L) / 16000L
-        val segDurUs = ((segSamples.size.toLong() * 1_000_000L) / 16000L).coerceAtLeast(300_000L)
-        val perWordUs = (segDurUs / deduped.size).coerceAtLeast(120_000L)
-
-        return deduped.mapIndexed { idx, w ->
-            val st = segStartUs + idx * perWordUs
-            val en = (st + perWordUs).coerceAtMost(segStartUs + segDurUs + 200_000L)
-            WordCue(w, st, en)
+        val totalChars = deduped.sumOf { it.length.coerceAtLeast(1) }.toDouble()
+        var cursorUs = segStartUs
+        val estimated = deduped.map { w ->
+            val shareUs = ((w.length.coerceAtLeast(1) / totalChars) * segDurUs).toLong().coerceAtLeast(80_000L)
+            val st = cursorUs
+            val en = (st + shareUs).coerceAtMost(segStartUs + segDurUs)
+            cursorUs = en
+            WordCue(w, st, en.coerceAtLeast(st + 60_000L), isEstimatedTiming = true)
         }
+        return deduplicateRepeatedWords(estimated) to false
     }
 
-    /**
-     * Removes consecutive duplicate words across segment boundaries so captions never repeat.
-     */
-    private fun deduplicateRepeatedWords(input: List<WordCue>): List<WordCue> {
+    fun deduplicateRepeatedWords(input: List<WordCue>): List<WordCue> {
         if (input.isEmpty()) return input
         val out = mutableListOf<WordCue>()
         for (cue in input) {
@@ -152,5 +103,131 @@ class SherpaTranscriber(
             out += cue
         }
         return out
+    }
+}
+
+class SherpaTranscriber(
+    private val vadModelPath: String,
+    private val whisperEncoderPath: String,
+    private val whisperDecoderPath: String,
+    private val whisperTokensPath: String
+) {
+    fun isReady(): Boolean = listOf(vadModelPath, whisperEncoderPath, whisperDecoderPath, whisperTokensPath)
+        .all { File(it).exists() }
+
+    /**
+     * Streaming session so long videos can feed 60s chunks without holding full PCM in memory.
+     */
+    fun createStreamingSession(language: String = "en"): StreamingSession {
+        val vad = Vad(
+            assetManager = null,
+            config = VadModelConfig(
+                sileroVadModelConfig = SileroVadModelConfig(
+                    model = vadModelPath,
+                    threshold = 0.35f,
+                    minSilenceDuration = 0.18f,
+                    minSpeechDuration = 0.20f,
+                    windowSize = 512,
+                    maxSpeechDuration = 5.0f
+                ),
+                sampleRate = 16000,
+                numThreads = 2,
+                provider = "cpu",
+                debug = false
+            )
+        )
+        val recognizer = OfflineRecognizer(
+            assetManager = null,
+            config = OfflineRecognizerConfig(
+                modelConfig = OfflineModelConfig(
+                    whisper = OfflineWhisperModelConfig(
+                        encoder = whisperEncoderPath,
+                        decoder = whisperDecoderPath,
+                        language = if (language.isBlank()) "en" else language,
+                        task = "transcribe",
+                        enableTokenTimestamps = true,
+                        enableSegmentTimestamps = true
+                    ),
+                    tokens = whisperTokensPath,
+                    numThreads = 4,
+                    provider = "cpu",
+                    debug = false
+                )
+            )
+        )
+        return StreamingSession(vad, recognizer)
+    }
+
+    fun transcribeToWordCues(samples16k: FloatArray, language: String = "en"): List<WordCue> {
+        if (!isReady() || samples16k.isEmpty()) return emptyList()
+        val session = createStreamingSession(language)
+        return try {
+            session.acceptChunk(0L, samples16k)
+            session.finish().cues
+        } finally {
+            session.close()
+        }
+    }
+
+    class StreamingSession(
+        private val vad: Vad,
+        private val recognizer: OfflineRecognizer
+    ) : AutoCloseable {
+        private val cues = mutableListOf<WordCue>()
+        private val vadIntervals = mutableListOf<VadSpeechInterval>()
+        private var anyExactTimestamps = false
+        private var baseSampleOffset = 0L
+
+        fun acceptChunk(chunkStartSample: Long, samples16k: FloatArray) {
+            if (samples16k.isEmpty()) return
+            if (vadIntervals.isEmpty() && cues.isEmpty()) baseSampleOffset = chunkStartSample
+            val windowSize = 512
+            var offset = 0
+            while (offset + windowSize <= samples16k.size) {
+                vad.acceptWaveform(samples16k.copyOfRange(offset, offset + windowSize))
+                offset += windowSize
+                drainVad()
+            }
+        }
+
+        fun finish(): TranscriptionOutput {
+            vad.flush()
+            drainVad()
+            return TranscriptionOutput(
+                cues = SherpaTimingHelper.deduplicateRepeatedWords(cues),
+                vadIntervals = vadIntervals.toList(),
+                usedExactTokenTimestamps = anyExactTimestamps
+            )
+        }
+
+        private fun drainVad() {
+            while (!vad.empty()) {
+                val seg = vad.front()
+                vad.pop()
+                val absStartSample = baseSampleOffset + seg.start
+                val startMs = (absStartSample * 1000L) / 16000L
+                val endMs = ((absStartSample + seg.samples.size) * 1000L) / 16000L
+                vadIntervals += VadSpeechInterval(startMs, endMs)
+
+                val stream = recognizer.createStream()
+                try {
+                    stream.acceptWaveform(seg.samples, 16000)
+                    recognizer.decode(stream)
+                    val res = recognizer.getResult(stream)
+                    val (wordCues, exact) = SherpaTimingHelper.buildWordCuesFromResult(
+                        res.text, res.tokens, res.timestamps, absStartSample, seg.samples.size
+                    )
+                    if (exact) anyExactTimestamps = true
+                    cues += wordCues
+                } finally {
+                    stream.release()
+                }
+            }
+        }
+
+        override fun close() {
+            runCatching { vad.release() }
+            runCatching { recognizer.release() }
+        }
     }
 }
