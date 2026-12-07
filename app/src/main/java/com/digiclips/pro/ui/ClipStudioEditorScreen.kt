@@ -95,6 +95,10 @@ fun ClipStudioEditorScreen(
     // A second synchronized decoder is used only as the blurred canvas layer.
     val blurBgPlayer = remember(state.sourceUriString) {
         ExoPlayer.Builder(context).build().apply {
+            // This player is a visual-only duplicate (blur background / secondary
+            // gameplay panel). The foreground player is the sole audio source.
+            // Muting before prepare/play prevents doubled audio and echo in preview.
+            volume = 0f
             if (state.sourceUriString.isNotBlank()) {
                 setMediaItem(MediaItem.fromUri(Uri.parse(state.sourceUriString)))
                 prepare()
@@ -116,6 +120,9 @@ fun ClipStudioEditorScreen(
     LaunchedEffect(exoPlayer, blurBgPlayer, state.startMs, state.endMs, state.playbackSpeed, state.layoutMode) {
         exoPlayer.setPlaybackSpeed(state.playbackSpeed)
         blurBgPlayer.setPlaybackSpeed(state.playbackSpeed)
+        // Reassert the invariant whenever editor playback state changes: only the
+        // primary source player may contribute audio to the preview mix.
+        blurBgPlayer.volume = 0f
         while (true) {
             currentPosMs = exoPlayer.currentPosition
             val needsSecondPreview = state.layoutMode == CanvasLayoutMode.BLUR_BG ||

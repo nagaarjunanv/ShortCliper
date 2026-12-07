@@ -50,27 +50,33 @@ fun ResultsScreen(
     }
     val active = clips.getOrNull(selectedIdx) ?: return
 
-    val previewUri = remember(active.renderedFilePath, active.candidate.editorState.sourceUriString) {
-        val f = active.renderedFilePath?.let { File(it) }
-        if (f != null && f.exists()) Uri.fromFile(f) else Uri.parse(active.candidate.editorState.sourceUriString)
+    val previewUri = remember(active.renderedFilePath) {
+        active.renderedFilePath
+            ?.let { File(it) }
+            ?.takeIf { it.isFile && it.exists() && it.length() > 0L }
+            ?.let { Uri.fromFile(it) }
     }
 
+    // Results must never fall back to the original source: doing so can make an
+    // unrendered/failed clip look like a successful export to the user.
     val exoPlayer = remember(previewUri) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(previewUri))
-            repeatMode = Player.REPEAT_MODE_ONE
-            prepare()
-            playWhenReady = true
+        previewUri?.let { uri ->
+            ExoPlayer.Builder(context).build().apply {
+                setMediaItem(MediaItem.fromUri(uri))
+                repeatMode = Player.REPEAT_MODE_ONE
+                prepare()
+                playWhenReady = true
+            }
         }
     }
     DisposableEffect(exoPlayer) {
-        onDispose { exoPlayer.release() }
+        onDispose { exoPlayer?.release() }
     }
 
     fun shareClip(targetPackage: String? = null) {
         val f = active.renderedFilePath?.let { File(it) }
-        if (f == null || !f.exists()) {
-            savedMsg = "Clip file not found—tap Edit in Studio and Save & Export first."
+        if (f == null || !f.isFile || !f.exists() || f.length() <= 0L) {
+            savedMsg = "Rendered clip is missing or empty—open Edit in Studio and export again."
             return
         }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
@@ -134,18 +140,26 @@ fun ResultsScreen(
                     .background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
-                AndroidView(
-                    factory = { ctx -> PlayerView(ctx).apply {
-                        useController = false
-                        player = exoPlayer
-                    } },
-                    update = { view ->
-                        // Compose may retain the AndroidView while the selected clip changes.
-                        // Always detach it from the previous player and attach the current one.
-                        if (view.player !== exoPlayer) view.player = exoPlayer
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
+                if (exoPlayer != null) {
+                    AndroidView(
+                        factory = { ctx -> PlayerView(ctx).apply {
+                            useController = false
+                            player = exoPlayer
+                        } },
+                        update = { view ->
+                            // Compose may retain the AndroidView while the selected clip changes.
+                            // Always detach it from the previous player and attach the current one.
+                            if (view.player !== exoPlayer) view.player = exoPlayer
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text(
+                        "Rendered clip unavailable. Re-open the editor and export this clip again.",
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -173,11 +187,18 @@ fun ResultsScreen(
             }
 
             if (savedMsg != null) {
-                Text(savedMsg!!, color = Color(0xFF059669), fontWeight = FontWeight.SemiBold)
+                Text(
+                    savedMsg!!,
+                    color = if (savedMsg!!.startsWith("Saved to ")) Color(0xFF059669) else Color(0xFFDC2626),
+                    fontWeight = FontWeight.SemiBold
+                )
             }
 
             Button(
-                onClick = { savedMsg = "Saved to ${onSaveToGallery(active)}" },
+                onClick = {
+                    val result = onSaveToGallery(active)
+                    savedMsg = if (result.startsWith("Movies/")) "Saved to $result" else result
+                },
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth().height(50.dp)

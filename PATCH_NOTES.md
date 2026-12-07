@@ -65,3 +65,12 @@ This patch is based on the uploaded `digiclips-pro-v20-hotfix (1).zip` source.
 - Added regression coverage for maximum group size and the pause threshold.
 - The `UnstableApi` message remains a warning and is unrelated to this assertion failure.
 - ZIP integrity is checked; Android/Gradle tests must still be run in CI.
+
+## 20.1.5 integrated preview-audio / result-preview hotfix
+
+- Muted the secondary synchronized ExoPlayer (`blurBgPlayer`) at player creation and reasserted `volume = 0f` whenever editor playback configuration is applied. This player is visual-only in Blur BG and the secondary gameplay panel; the primary player remains the single audible preview source. This removes the doubled-audio/echo path in the editor preview.
+- Export's Blur BG background `EditedMediaItem` already uses `setRemoveAudio(true)`; the foreground clip remains the only audio-bearing sequence. The hotfix preserves that export routing.
+- Results preview no longer falls back to the original source URI when a rendered file is missing. It now shows an explicit unavailable message rather than presenting an unedited source as a successful rendered result.
+- Version updated to 20.1.5-hotfix (versionCode 26).
+- Static source checks and pure Kotlin smoke tests are run for this patch. A full Android Gradle build, Media3 export test, and device playback test are not available in this environment; see RELEASE_AUDIT_AND_ROADMAP.md.
+- Gallery-save feedback now distinguishes a successful Movies path from an error message; missing/empty files are rejected by both save and share actions rather than being presented as valid exports.

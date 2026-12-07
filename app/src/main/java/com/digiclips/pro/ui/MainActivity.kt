@@ -242,7 +242,11 @@ class MainActivity : ComponentActivity() {
                         clips = renderedClips,
                         onSaveToGallery = { item ->
                             val f = item.renderedFilePath?.let { File(it) }
-                            if (f != null && f.exists()) clipper.saveExistingFileToMovies(f) else "Not rendered"
+                            if (f != null && f.isFile && f.exists() && f.length() > 0L) {
+                                clipper.saveExistingFileToMovies(f)
+                            } else {
+                                "Rendered clip is missing or empty. Export it again before saving."
+                            }
                         },
                         onExportSrt = { item ->
                             val rel = CueClipper.clipCuesToWindow(cues, item.candidate.editorState.startMs, item.candidate.editorState.endMs)
