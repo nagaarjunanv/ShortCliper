@@ -1,6 +1,7 @@
 package com.digiclips.pro.ai
 
 import com.digiclips.pro.video.WordCue
+import java.util.Locale
 
 data class TranscriptChunk(
     val chunkIndex: Int,
@@ -24,7 +25,11 @@ object TranscriptChunker {
             .entries
             .sortedBy { it.key }
             .map { (sec, words) ->
-                Triple(sec, sec + 15L, "[${sec}s-${sec + 15}s] ${words.joinToString(" ") { it.word }}")
+                val timestampedWords = words.joinToString(" ") { cue ->
+                    val seconds = cue.startUs / 1_000_000.0
+                    "[${String.format(Locale.US, "%.2f", seconds)}s] ${cue.word}"
+                }
+                Triple(sec, sec + 15L, "[${sec}s-${sec + 15}s] $timestampedWords")
             }
 
         val chunks = mutableListOf<TranscriptChunk>()

@@ -28,3 +28,31 @@ This patch is based on the uploaded `digiclips-pro-v20-hotfix (1).zip` source.
 - This addresses the reported `NullPointerException` at `PipelineJobRecoveryTest.kt:25` (`store.save(job)`), which is consistent with `JSONObject()` / `put()` being provided by Android test stubs while `unitTests.isReturnDefaultValues = true`.
 - The production app continues to use the platform `org.json` implementation; this is a test-runtime dependency only.
 - Not compiled in this environment; rerun `./gradlew :app:testDebugUnitTest` in CI to verify dependency resolution and test success.
+
+
+## 20.1.3 hotfix — caption timing, compositor layer order, gameplay layout, hook-first selection
+
+### Fixed
+- **Blur BG compositor order:** Media3 uses sequence/input 0 as the overlay. The previous composition put the blurred background at input 0, which covered the sharp foreground and made the entire export appear blurred. The sharp FIT foreground is now input 0 and the same-clip blurred CROP background is input 1. Media3 Presentation's FIT padding is transparent where supported, so the blurred layer remains visible around the sharp original.
+- **Fill BG compositor order:** applied the same foreground-first ordering so a solid background cannot cover the source video.
+- **Gameplay compositor order:** facecam is now the first/foreground sequence in the upper panel; gameplay is the second/background sequence in the lower panel. Gameplay uses the full source before being cropped to its panel; the selected facecam corner crop remains separate and muted.
+- **Gameplay editor preview:** added two synchronized preview panes matching the configured top/bottom split. The export crop remains the authoritative selected-corner crop.
+- **Blur preview:** added a synchronized second player for the same source clip. The background player is zoom-filled and blurred on Android 12+; the sharp foreground player is FIT-scaled above it. The blur slider updates the preview layer and export GaussianBlur effect. On Android 8–11, the export blur still works but this live preview blur is not available through platform RenderEffect.
+- **Caption visibility:** captions now appear only while a word cue is active; they clear before the first word, during pauses, and at/after the final word's exclusive end timestamp. Grouped captions no longer reveal future words and restart after a meaningful pause.
+- **Caption word duration:** exact Whisper token timing no longer extends the final word to the entire VAD segment end. Word durations are capped to a word-length-based maximum so trailing silence does not retain the last caption.
+- **Trimmed transcription timing:** editor re-transcription timestamps are shifted back to absolute source time, keeping preview, trim, and export cue windows aligned.
+- **Playback-speed caption timing:** exported cue boundaries and animation progress are mapped to the speed-adjusted output timeline.
+- **Story-aware selection:** Qwen prompt now explicitly prioritizes a complete hook phrase, minimum required setup, full payoff/reaction, and meaningful end boundaries. It is instructed not to invent events or cut arbitrarily to satisfy a target duration. Transcript chunks now include absolute per-word timestamps (not just 15-second bucket labels), and fractional-second Qwen boundaries are preserved when parsing JSON.
+- **Boundary selection:** proposals are snapped to nearby VAD speech boundaries and short proposals are discarded instead of being padded with unrelated footage to reach an arbitrary minimum length.
+- **Gallery save safety:** validates the rendered MP4 before copying and deletes a pending MediaStore row if the copy/publish operation fails. Gallery save continues to copy the exact rendered MP4, not re-render or blur it again.
+
+### Tests added
+- Caption timing tests for pre-speech, pause gaps, exclusive end boundaries, grouped phrase breaks, and playback speed.
+- Transcript chunk test confirming per-word absolute timestamps are sent to the AI brain.
+- Boundary-selection test confirming short highlights are not padded with unrelated footage.
+- Sherpa timing test confirming the last word does not remain visible until the end of a long VAD segment.
+
+### Validation limits
+- Pure Kotlin caption/boundary helper sources and the extracted Sherpa timing helper compile with `kotlinc` in this environment.
+- Full Android/Gradle build and device export test were not run here because the Gradle executable/wrapper JAR is unavailable. Please run the GitHub Actions Android build and test an actual landscape source clip on device before release.
+- Non-contiguous multi-segment montage rendering is not implemented in this hotfix. The AI now chooses meaningful, non-overlapping highlight clips independently; each individual exported candidate remains one coherent continuous source interval.

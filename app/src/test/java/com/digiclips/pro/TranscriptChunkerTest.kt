@@ -15,4 +15,15 @@ class TranscriptChunkerTest {
         assertTrue(chunks.size > 1)
         assertTrue(chunks.last().endSec >= 590L)
     }
+    @Test
+    fun includesAbsolutePerWordTimestampsForHookBoundarySelection() {
+        val cues = listOf(
+            WordCue("wait", 250_000L, 500_000L),
+            WordCue("what", 1_125_000L, 1_400_000L)
+        )
+        val chunk = TranscriptChunker.buildChunks(cues).single()
+        assertTrue(chunk.formattedText.contains("[0.25s] wait"))
+        assertTrue(chunk.formattedText.contains("[1.13s] what"))
+    }
+
 }

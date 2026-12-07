@@ -1,6 +1,10 @@
 package com.digiclips.pro.ui
 
 import android.graphics.Typeface
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.view.LayoutInflater
+import android.os.Build
 import android.net.Uri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -40,6 +44,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.digiclips.pro.R
+import com.digiclips.pro.ai.CaptionCueTiming
 import com.digiclips.pro.editor.*
 import com.digiclips.pro.video.WordCue
 import kotlinx.coroutines.delay
@@ -86,20 +92,42 @@ fun ClipStudioEditorScreen(
             }
         }
     }
+    // A second synchronized decoder is used only as the blurred canvas layer.
+    val blurBgPlayer = remember(state.sourceUriString) {
+        ExoPlayer.Builder(context).build().apply {
+            if (state.sourceUriString.isNotBlank()) {
+                setMediaItem(MediaItem.fromUri(Uri.parse(state.sourceUriString)))
+                prepare()
+                seekTo(state.startMs)
+                playWhenReady = true
+            }
+        }
+    }
     var isPlaying by remember { mutableStateOf(true) }
     var currentPosMs by remember { mutableLongStateOf(state.startMs) }
 
-    DisposableEffect(exoPlayer) {
-        onDispose { exoPlayer.release() }
+    DisposableEffect(exoPlayer, blurBgPlayer) {
+        onDispose {
+            exoPlayer.release()
+            blurBgPlayer.release()
+        }
     }
 
-    LaunchedEffect(exoPlayer, state.startMs, state.endMs, state.playbackSpeed) {
+    LaunchedEffect(exoPlayer, blurBgPlayer, state.startMs, state.endMs, state.playbackSpeed, state.layoutMode) {
         exoPlayer.setPlaybackSpeed(state.playbackSpeed)
+        blurBgPlayer.setPlaybackSpeed(state.playbackSpeed)
         while (true) {
             currentPosMs = exoPlayer.currentPosition
+            val needsSecondPreview = state.layoutMode == CanvasLayoutMode.BLUR_BG ||
+                state.layoutMode == CanvasLayoutMode.GAMING_SPLIT
             if (currentPosMs >= state.endMs || currentPosMs < state.startMs) {
                 exoPlayer.seekTo(state.startMs)
+                blurBgPlayer.seekTo(state.startMs)
+            } else if (needsSecondPreview && kotlin.math.abs(blurBgPlayer.currentPosition - currentPosMs) > 120L) {
+                blurBgPlayer.seekTo(currentPosMs)
             }
+            if (!needsSecondPreview || !exoPlayer.playWhenReady) blurBgPlayer.pause()
+            else blurBgPlayer.play()
             delay(120L)
         }
     }
@@ -187,28 +215,93 @@ fun ClipStudioEditorScreen(
                     val boxH = constraints.maxHeight.toFloat()
 
                     if (state.sourceUriString.isNotBlank()) {
-                        AndroidView(
-                            factory = { ctx ->
-                                PlayerView(ctx).apply {
+                        if (state.layoutMode == CanvasLayoutMode.GAMING_SPLIT) {
+                            Column(Modifier.fillMaxSize()) {
+                                AndroidView(
+                                    factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
+                                        player = blurBgPlayer
+                                        useController = false
+                                        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    } },
+                                    update = { view ->
+                                        if (view.player !== blurBgPlayer) view.player = blurBgPlayer
+                                        view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    },
+                                    modifier = Modifier.fillMaxWidth().weight(state.gamingTopSplitRatio.coerceIn(0.25f, 0.55f))
+                                )
+                                AndroidView(
+                                    factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
+                                        player = exoPlayer
+                                        useController = false
+                                        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    } },
+                                    update = { view ->
+                                        if (view.player !== exoPlayer) view.player = exoPlayer
+                                        view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    },
+                                    modifier = Modifier.fillMaxWidth().weight(1f - state.gamingTopSplitRatio.coerceIn(0.25f, 0.55f))
+                                )
+                            }
+                        } else if (state.layoutMode == CanvasLayoutMode.BLUR_BG) {
+                            // Full-bleed same-clip background, blurred; sharp original is
+                            // composited above it in FIT mode so it stays fully visible.
+                            AndroidView(
+                                factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
+                                    player = blurBgPlayer
+                                    useController = false
+                                    resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                } },
+                                update = { view ->
+                                    if (view.player !== blurBgPlayer) view.player = blurBgPlayer
+                                    view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        if (state.blurRadius <= 0f) {
+                                            view.videoSurfaceView?.setRenderEffect(null)
+                                        } else {
+                                            val radiusPx = state.blurRadius.coerceIn(0f, 25f) * 1.7f
+                                            view.videoSurfaceView?.setRenderEffect(
+                                                RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)
+                                            )
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            AndroidView(
+                                factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
+                                    player = exoPlayer
+                                    useController = false
+                                    resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                } },
+                                update = { view ->
+                                    if (view.player !== exoPlayer) view.player = exoPlayer
+                                    view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) view.videoSurfaceView?.setRenderEffect(null)
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            AndroidView(
+                                factory = { ctx -> PlayerView(ctx).apply {
                                     player = exoPlayer
                                     useController = false
                                     resizeMode = if (state.layoutMode == CanvasLayoutMode.FULL_CROP || state.layoutMode == CanvasLayoutMode.FACE_TRACK) {
                                         androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    } else {
-                                        androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    }
-                                }
-                            },
-                            update = { view ->
-                                if (view.player !== exoPlayer) view.player = exoPlayer
-                                view.resizeMode = if (state.layoutMode == CanvasLayoutMode.FULL_CROP || state.layoutMode == CanvasLayoutMode.FACE_TRACK) {
-                                    androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                } else {
-                                    androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                                    } else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                } },
+                                update = { view ->
+                                    if (view.player !== exoPlayer) view.player = exoPlayer
+                                    view.resizeMode = if (state.layoutMode == CanvasLayoutMode.FULL_CROP || state.layoutMode == CanvasLayoutMode.FACE_TRACK) {
+                                        androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    } else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
 
                     val filterTint = when (state.filterPreset) {
@@ -288,16 +381,17 @@ fun ClipStudioEditorScreen(
                         }
                     }
 
-                    if (state.captionsEnabled) {
-                        val activeIdx = editableCues.indexOfFirst { currentPosMs * 1000L in it.startUs..it.endUs }.takeIf { it >= 0 } ?: 0
-                        val captionAnnotated = if (editableCues.isNotEmpty()) {
-                            val groupStart = (activeIdx / 3) * 3
-                            val sliceStart = if (state.captionAnimation == CaptionAnimation.ONE_BY_ONE) activeIdx else groupStart
-                            val sliceEnd = when (state.captionAnimation) {
-                                CaptionAnimation.ONE_BY_ONE, CaptionAnimation.WORD_BUILD_UP -> activeIdx + 1
-                                else -> minOf(editableCues.size, groupStart + 3)
-                            }
-                            buildAnnotatedString {
+                    if (state.captionsEnabled && editableCues.isNotEmpty()) {
+                        val activeIdx = CaptionCueTiming.activeIndex(editableCues, currentPosMs * 1000L)
+                        // Empty during pauses and before/after speech. Never default to word 0.
+                        if (activeIdx >= 0) {
+                            val sliceStart = CaptionCueTiming.visibleStartIndex(
+                                editableCues,
+                                activeIdx,
+                                oneByOne = state.captionAnimation == CaptionAnimation.ONE_BY_ONE
+                            )
+                            val sliceEnd = activeIdx + 1 // do not show words that have not started
+                            val captionAnnotated = buildAnnotatedString {
                                 for (i in sliceStart until sliceEnd) {
                                     val w = if (state.forceUppercase) editableCues[i].word.uppercase() else editableCues[i].word
                                     withStyle(SpanStyle(color = if (i == activeIdx) Color(state.activeWordColorHex) else Color(state.inactiveWordColorHex))) {
@@ -305,23 +399,18 @@ fun ClipStudioEditorScreen(
                                     }
                                 }
                             }
-                        } else {
-                            buildAnnotatedString {
-                                withStyle(SpanStyle(color = Color(state.activeWordColorHex))) { append("SAMPLE ") }
-                                withStyle(SpanStyle(color = Color(state.inactiveWordColorHex))) { append("CAPTION") }
-                            }
+                            Text(
+                                text = captionAnnotated,
+                                fontFamily = captionFontFamily,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = (10f * state.captionScale).sp,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = maxHeight * state.captionPosY.coerceIn(0.14f, 0.82f), start = 4.dp, end = 4.dp)
+                                    .then(if (state.showCaptionBackground) Modifier.background(Color(state.captionBgColorHex), RoundedCornerShape(5.dp)) else Modifier)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
                         }
-                        Text(
-                            text = captionAnnotated,
-                            fontFamily = captionFontFamily,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = (10f * state.captionScale).sp,
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = maxHeight * state.captionPosY.coerceIn(0.14f, 0.82f), start = 4.dp, end = 4.dp)
-                                .then(if (state.showCaptionBackground) Modifier.background(Color(state.captionBgColorHex), RoundedCornerShape(5.dp)) else Modifier)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
                     }
                 }
             }
@@ -336,12 +425,12 @@ fun ClipStudioEditorScreen(
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = {
-                        if (exoPlayer.isPlaying) { exoPlayer.pause(); isPlaying = false } else { exoPlayer.play(); isPlaying = true }
+                        if (exoPlayer.isPlaying) { exoPlayer.pause(); blurBgPlayer.pause(); isPlaying = false } else { exoPlayer.play(); blurBgPlayer.play(); isPlaying = true }
                     }) {
                         Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = "Play/Pause", tint = Color.White)
                     }
-                    TextButton(onClick = { exoPlayer.seekTo((currentPosMs - 500L).coerceAtLeast(state.startMs)) }) { Text("-0.5s", color = Color.White) }
-                    TextButton(onClick = { exoPlayer.seekTo((currentPosMs + 500L).coerceAtMost(state.endMs)) }) { Text("+0.5s", color = Color.White) }
+                    TextButton(onClick = { val p = (currentPosMs - 500L).coerceAtLeast(state.startMs); exoPlayer.seekTo(p); blurBgPlayer.seekTo(p) }) { Text("-0.5s", color = Color.White) }
+                    TextButton(onClick = { val p = (currentPosMs + 500L).coerceAtMost(state.endMs); exoPlayer.seekTo(p); blurBgPlayer.seekTo(p) }) { Text("+0.5s", color = Color.White) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("${"%.1f".format(relSec)}/${"%.1f".format(clipLenSec)}s", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.labelSmall)
@@ -368,6 +457,7 @@ fun ClipStudioEditorScreen(
                             val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
                             val targetMs = state.startMs + ((state.endMs - state.startMs) * frac).toLong()
                             exoPlayer.seekTo(targetMs)
+                            blurBgPlayer.seekTo(targetMs)
                         }
                     }
             ) {
@@ -425,6 +515,7 @@ fun ClipStudioEditorScreen(
                                 val v = it.toLong().coerceIn(state.windowMinMs, (state.endMs - 1000L).coerceAtLeast(state.windowMinMs))
                                 state = state.copy(startMs = v)
                                 exoPlayer.seekTo(v)
+                                blurBgPlayer.seekTo(v)
                             },
                             valueRange = minF..maxF
                         )

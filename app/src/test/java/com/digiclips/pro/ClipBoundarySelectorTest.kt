@@ -33,4 +33,17 @@ class ClipBoundarySelectorTest {
         assertEquals(60_000L, selected[1].startMs)
         assertTrue(ClipBoundarySelector.overlapRatio(selected[0].startMs, selected[0].endMs, selected[1].startMs, selected[1].endMs) == 0.0)
     }
+    @Test
+    fun doesNotPadShortMomentWithUnrelatedFootage() {
+        val proposal = RawClipProposal(10_000L, 12_000L, "Short hook", 99, "Summary", "Why")
+        val selected = ClipBoundarySelector.refineAndSelectDistinct(
+            proposals = listOf(proposal),
+            vadIntervals = emptyList(),
+            videoDurationMs = 60_000L,
+            targetDurationMs = 15_000L,
+            maxClips = 1
+        )
+        assertTrue(selected.isEmpty())
+    }
+
 }

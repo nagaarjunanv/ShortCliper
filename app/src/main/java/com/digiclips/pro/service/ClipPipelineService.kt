@@ -250,8 +250,10 @@ class ClipPipelineService : Service() {
                             val jsonArr = JSONArray(reply.substring(arrStart, arrEnd + 1))
                             for (i in 0 until jsonArr.length()) {
                                 val o = jsonArr.getJSONObject(i)
-                                val stMs = o.optLong("start_sec", chunk.startSec) * 1000L
-                                val enMs = o.optLong("end_sec", (stMs / 1000L) + job.clipDurationSec) * 1000L
+                                // Keep fractional-second AI boundaries; VAD snapping below
+                                // then refines them to actual spoken phrase boundaries.
+                                val stMs = (o.optDouble("start_sec", chunk.startSec.toDouble()) * 1000.0).toLong()
+                                val enMs = (o.optDouble("end_sec", stMs / 1000.0 + job.clipDurationSec) * 1000.0).toLong()
                                 rawProposals += RawClipProposal(
                                     startMs = stMs,
                                     endMs = enMs,

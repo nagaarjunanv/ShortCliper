@@ -42,6 +42,7 @@ import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
+import com.digiclips.pro.ai.CaptionCueTiming
 import com.digiclips.pro.editor.CanvasLayoutMode
 import com.digiclips.pro.editor.CaptionAnimation
 import com.digiclips.pro.editor.ClipEditorState
@@ -101,9 +102,10 @@ class Media3Clipper(private val context: Context) {
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                    val savedLabel = saveToMoviesDigiClipsPro(tempFile, fileName)
+                    runCatching { saveToMoviesDigiClipsPro(tempFile, fileName) }
+                        .onSuccess { savedLabel -> onComplete(savedLabel) }
+                        .onFailure { error -> onError(error.localizedMessage ?: "Could not save rendered MP4 to Gallery") }
                     tempFile.delete()
-                    onComplete(savedLabel)
                 }
 
                 override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
@@ -158,9 +160,12 @@ class Media3Clipper(private val context: Context) {
                     .setEffects(Effects(audioProcessors, fgEffects))
                     .build()
 
+                // Media3 treats inputId 0 (the first sequence) as the overlay layer.
+                // Put the sharp FIT video first and the blurred full-canvas video second;
+                // Presentation emits transparent pixels outside the fitted foreground.
                 Composition.Builder(
-                    EditedMediaItemSequence.Builder(bgItem).build(),
-                    EditedMediaItemSequence.Builder(fgItem).build()
+                    EditedMediaItemSequence.Builder(fgItem).build(),
+                    EditedMediaItemSequence.Builder(bgItem).build()
                 ).setVideoCompositorSettings(simpleCompositor(outW, outH)).build()
             }
 
@@ -179,17 +184,19 @@ class Media3Clipper(private val context: Context) {
                     .setEffects(Effects(audioProcessors, fgEffects))
                     .build()
 
+                // Foreground must be sequence 0 (overlay); solid fill is sequence 1.
                 Composition.Builder(
-                    EditedMediaItemSequence.Builder(bgItem).build(),
-                    EditedMediaItemSequence.Builder(fgItem).build()
+                    EditedMediaItemSequence.Builder(fgItem).build(),
+                    EditedMediaItemSequence.Builder(bgItem).build()
                 ).setVideoCompositorSettings(simpleCompositor(outW, outH)).build()
             }
 
             state.isVertical916 && state.layoutMode == CanvasLayoutMode.GAMING_SPLIT -> {
                 val topH = (outH * state.gamingTopSplitRatio.coerceIn(0.25f, 0.55f)).toInt()
                 val botH = outH - topH
+                // The gameplay layer uses the complete source and is cropped only to
+                // the lower gameplay panel. The facecam layer is a separate crop above it.
                 val gameEffects = speedAndFilterEffects + listOf(
-                    Crop(-0.55f, 0.55f, -1f, 1f),
                     Presentation.createForWidthAndHeight(outW, botH, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
                 )
                 val gameItem = EditedMediaItem.Builder(baseClip)
@@ -211,16 +218,24 @@ class Media3Clipper(private val context: Context) {
                     .setEffects(Effects(emptyList(), camEffects))
                     .build()
 
+                // Sequence 0 is the overlay: facecam at the top. Sequence 1 is
+                // the gameplay background: full-width panel at the bottom.
                 Composition.Builder(
-                    EditedMediaItemSequence.Builder(gameItem).build(),
-                    EditedMediaItemSequence.Builder(camItem).build()
+                    EditedMediaItemSequence.Builder(camItem).build(),
+                    EditedMediaItemSequence.Builder(gameItem).build()
                 ).setVideoCompositorSettings(object : VideoCompositorSettings {
                     override fun getOutputSize(inputSizes: MutableList<Size>): Size = Size(outW, outH)
                     override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
                         return if (inputId == 0) {
-                            StaticOverlaySettings.Builder().setOverlayFrameAnchor(0f, -1f).setBackgroundFrameAnchor(0f, -1f).build()
+                            StaticOverlaySettings.Builder()
+                                .setOverlayFrameAnchor(0f, 1f)
+                                .setBackgroundFrameAnchor(0f, 1f)
+                                .build()
                         } else {
-                            StaticOverlaySettings.Builder().setOverlayFrameAnchor(0f, 1f).setBackgroundFrameAnchor(0f, 1f).build()
+                            StaticOverlaySettings.Builder()
+                                .setOverlayFrameAnchor(0f, -1f)
+                                .setBackgroundFrameAnchor(0f, -1f)
+                                .build()
                         }
                     }
                 }).build()
@@ -254,6 +269,7 @@ class Media3Clipper(private val context: Context) {
 
     private fun simpleCompositor(w: Int, h: Int) = object : VideoCompositorSettings {
         override fun getOutputSize(inputSizes: MutableList<Size>): Size = Size(w, h)
+        // Media3 input 0 is the foreground overlay; later inputs are backgrounds.
         override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings =
             StaticOverlaySettings.Builder().build()
     }
@@ -338,18 +354,21 @@ class Media3Clipper(private val context: Context) {
                 }
 
                 if (state.captionsEnabled && cues.isNotEmpty()) {
-                    val activeIdx = cues.indexOfFirst { presentationTimeUs in it.startUs..it.endUs }
+                    // Cue times are source-relative. SpeedChangeEffect changes the output
+                    // timeline, so convert cue boundaries to the rendered timeline.
+                    val activeIdx = CaptionCueTiming.activeIndex(cues, presentationTimeUs, state.playbackSpeed)
                     if (activeIdx >= 0) {
                         textPaint.typeface = captionTypeface
                         val baseSize = w * 0.056f * state.captionScale
                         val cy = h * state.captionPosY
-                        val groupStart = (activeIdx / 3) * 3
-                        val groupEnd = when (state.captionAnimation) {
-                            CaptionAnimation.ONE_BY_ONE -> activeIdx + 1
-                            CaptionAnimation.WORD_BUILD_UP -> activeIdx + 1
-                            else -> minOf(cues.size, groupStart + 3)
-                        }
-                        val sliceStart = if (state.captionAnimation == CaptionAnimation.ONE_BY_ONE) activeIdx else groupStart
+                        // Never reveal future words before their own start timestamp.
+                        // If there is a speech gap, activeIdx is -1 and the caption clears.
+                        val groupEnd = activeIdx + 1
+                        val sliceStart = CaptionCueTiming.visibleStartIndex(
+                            cues,
+                            activeIdx,
+                            oneByOne = state.captionAnimation == CaptionAnimation.ONE_BY_ONE
+                        )
                         val words = (sliceStart until groupEnd).map { idx ->
                             val raw = cues[idx].word
                             (if (state.forceUppercase) raw.uppercase() else raw) to (idx == activeIdx)
@@ -366,8 +385,11 @@ class Media3Clipper(private val context: Context) {
                         }
                         val safeCy = cy.coerceIn(h * 0.14f, h * 0.82f)
                         val activeCue = cues[activeIdx]
-                        val cueDuration = (activeCue.endUs - activeCue.startUs).coerceAtLeast(1L)
-                        val cueProgress = ((presentationTimeUs - activeCue.startUs).toFloat() / cueDuration).coerceIn(0f, 1f)
+                        val speed = state.playbackSpeed.coerceAtLeast(0.1f)
+                        val cueStartOutUs = (activeCue.startUs / speed).toLong()
+                        val cueEndOutUs = (activeCue.endUs / speed).toLong()
+                        val cueDuration = (cueEndOutUs - cueStartOutUs).coerceAtLeast(1L)
+                        val cueProgress = ((presentationTimeUs - cueStartOutUs).toFloat() / cueDuration).coerceIn(0f, 1f)
                         val pulse = 1f + 0.08f * kotlin.math.sin(cueProgress * Math.PI).toFloat()
                         val animatedBaseline = if (state.captionAnimation == CaptionAnimation.SLIDE_UP) {
                             safeCy + (1f - cueProgress) * fittedSize * 0.28f
@@ -422,6 +444,9 @@ class Media3Clipper(private val context: Context) {
     }
 
     private fun saveToMoviesDigiClipsPro(srcFile: File, displayName: String): String {
+        require(srcFile.exists() && srcFile.isFile && srcFile.length() > 0L) {
+            "Rendered MP4 is missing or empty; refusing to save an invalid clip."
+        }
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
@@ -432,15 +457,19 @@ class Media3Clipper(private val context: Context) {
             }
         }
         val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-            ?: return srcFile.absolutePath
-        resolver.openOutputStream(uri)?.use { out ->
-            srcFile.inputStream().use { inp -> inp.copyTo(out) }
+            ?: error("Could not create the Gallery video entry.")
+        try {
+            val output = resolver.openOutputStream(uri)
+                ?: error("Could not open the Gallery output stream.")
+            output.use { out -> srcFile.inputStream().use { inp -> inp.copyTo(out) } }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val publish = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                resolver.update(uri, publish, null, null)
+            }
+            return "Movies/DigiClipsPro/$displayName"
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw t
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-        }
-        return "Movies/DigiClipsPro/$displayName"
     }
 }

@@ -25,4 +25,14 @@ class SherpaTimingTest {
         assertEquals(2, cues.size) // repeated "hello" deduplicated
         assertTrue(cues.all { it.isEstimatedTiming })
     }
+    @Test
+    fun finalWordDoesNotRemainVisibleUntilVadSegmentEnd() {
+        val tokens = arrayOf(" hello", " world")
+        val timestamps = floatArrayOf(0.2f, 0.9f)
+        val (cues, _) = SherpaTimingHelper.buildWordCuesFromResult("hello world", tokens, timestamps, 0L, 48_000)
+        assertEquals(2, cues.size)
+        assertTrue(cues.last().endUs - cues.last().startUs <= 750_000L)
+        assertTrue(cues.last().endUs < 3_000_000L)
+    }
+
 }

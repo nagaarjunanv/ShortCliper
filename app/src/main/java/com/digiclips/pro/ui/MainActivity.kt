@@ -301,7 +301,13 @@ class MainActivity : ComponentActivity() {
                                         val pcm = AudioDecoder.decodeTo16kMonoFloat(
                                             context, Uri.parse(state.sourceUriString), state.startMs, state.endMs
                                         )
-                                        transcriber.transcribeToWordCues(pcm, state.captionLanguage.whisperCode)
+                                        val localCues = transcriber.transcribeToWordCues(pcm, state.captionLanguage.whisperCode)
+                                        // Decoder output starts at t=0 for the trimmed PCM window;
+                                        // editor/player timelines remain absolute source timestamps.
+                                        val sourceOffsetUs = state.startMs * 1000L
+                                        localCues.map { cue ->
+                                            cue.copy(startUs = cue.startUs + sourceOffsetUs, endUs = cue.endUs + sourceOffsetUs)
+                                        }
                                     }
                                 }
                                 isTranscribing = false

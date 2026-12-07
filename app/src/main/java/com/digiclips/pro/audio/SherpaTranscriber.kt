@@ -49,7 +49,17 @@ object SherpaTimingHelper {
                 if (startsNew && current.isNotEmpty()) {
                     val w = current.toString().trim()
                     if (w.isNotBlank()) {
-                        words += WordCue(w, wordStartUs, tsUs.coerceAtLeast(wordStartUs + 80_000L), isEstimatedTiming = false)
+                        // Do not let a word remain visible throughout a following pause.
+                        // Token timestamps identify the next word start; cap the prior
+                        // word to a plausible spoken duration before that boundary.
+                        val naturalEnd = tsUs.coerceAtLeast(wordStartUs + 80_000L)
+                        val maxWordUs = (w.length.coerceAtLeast(1) * 95_000L).coerceIn(180_000L, 750_000L)
+                        words += WordCue(
+                            w,
+                            wordStartUs,
+                            minOf(naturalEnd, wordStartUs + maxWordUs).coerceAtLeast(wordStartUs + 80_000L),
+                            isEstimatedTiming = false
+                        )
                     }
                     current.clear()
                     wordStartUs = tsUs
@@ -59,8 +69,14 @@ object SherpaTimingHelper {
                 current.append(tok)
             }
             if (current.isNotBlank()) {
-                val endUs = (segStartUs + segDurUs).coerceAtLeast(wordStartUs + 120_000L)
-                words += WordCue(current.toString().trim(), wordStartUs, endUs, isEstimatedTiming = false)
+                val finalWord = current.toString().trim()
+                // Whisper's last token timestamp is a start time. Extending it to the
+                // full VAD segment makes captions linger over trailing silence.
+                val maxWordUs = (finalWord.length.coerceAtLeast(1) * 95_000L).coerceIn(180_000L, 750_000L)
+                val segmentEndUs = segStartUs + segDurUs
+                val endUs = minOf(segmentEndUs, wordStartUs + maxWordUs)
+                    .coerceAtLeast(wordStartUs + 80_000L)
+                words += WordCue(finalWord, wordStartUs, endUs, isEstimatedTiming = false)
             }
             return deduplicateRepeatedWords(words) to true
         }
