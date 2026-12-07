@@ -21,3 +21,10 @@ This patch is based on the uploaded `digiclips-pro-v20-hotfix (1).zip` source.
 - **Gaming layout:** crop rectangles remain fixed/hard-coded, and the caption overlay is still attached to the facecam sequence. Independent draggable game/facecam crop rectangles and full-canvas overlays are not implemented in this patch.
 - **Full Crop subject framing:** preview/export now agree on zoom-vs-fit mode, but there is no pan/zoom crop-position editor; center crop can still cut off off-centre subjects.
 - **Runtime/export validation:** no Android SDK/Gradle executable or Gradle wrapper JAR was present in the supplied environment, and the Sherpa AAR is fetched by CI rather than included in the ZIP. This source patch has not been compiled or exercised on a device. Run the GitHub Actions build and test the listed scenarios before release.
+
+## CI unit-test failure fix (20.1.2)
+
+- Added `testImplementation("org.json:json:20240303")` so local JVM unit tests use a real `org.json.JSONObject` implementation instead of Android's mockable `android.jar` stubs.
+- This addresses the reported `NullPointerException` at `PipelineJobRecoveryTest.kt:25` (`store.save(job)`), which is consistent with `JSONObject()` / `put()` being provided by Android test stubs while `unitTests.isReturnDefaultValues = true`.
+- The production app continues to use the platform `org.json` implementation; this is a test-runtime dependency only.
+- Not compiled in this environment; rerun `./gradlew :app:testDebugUnitTest` in CI to verify dependency resolution and test success.

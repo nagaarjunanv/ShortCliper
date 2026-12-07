@@ -13,8 +13,8 @@ android {
         applicationId = "com.digiclips.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 22
-        versionName = "20.1.1-hotfix2"
+        versionCode = 23
+        versionName = "20.1.2-hotfix"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -107,4 +107,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     testImplementation("junit:junit:4.13.2")
+    // Android mockable android.jar does not implement org.json methods in local JVM tests.
+    // Use the real JSON implementation on the unit-test runtime classpath.
+    testImplementation("org.json:json:20240303")
 }
