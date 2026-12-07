@@ -56,3 +56,12 @@ This patch is based on the uploaded `digiclips-pro-v20-hotfix (1).zip` source.
 - Pure Kotlin caption/boundary helper sources and the extracted Sherpa timing helper compile with `kotlinc` in this environment.
 - Full Android/Gradle build and device export test were not run here because the Gradle executable/wrapper JAR is unavailable. Please run the GitHub Actions Android build and test an actual landscape source clip on device before release.
 - Non-contiguous multi-segment montage rendering is not implemented in this hotfix. The AI now chooses meaningful, non-overlapping highlight clips independently; each individual exported candidate remains one coherent continuous source interval.
+
+
+## Caption grouping CI fix (20.1.4)
+
+- Fixed `CaptionCueTiming.visibleStartIndex`: phrase grouping now scans backwards from the active spoken word, stopping at a meaningful pause or the maximum group size.
+- This corrects the failing `groupedCaptionsRestartAfterMeaningfulPause` case where a pause immediately before the active word was not detected.
+- Added regression coverage for maximum group size and the pause threshold.
+- The `UnstableApi` message remains a warning and is unrelated to this assertion failure.
+- ZIP integrity is checked; Android/Gradle tests must still be run in CI.

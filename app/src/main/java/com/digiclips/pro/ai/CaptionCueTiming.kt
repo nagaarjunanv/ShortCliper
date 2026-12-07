@@ -27,9 +27,16 @@ object CaptionCueTiming {
     ): Int {
         if (activeIndex !in cues.indices) return -1
         if (oneByOne) return activeIndex
-        var start = (activeIndex / maxWords.coerceAtLeast(1)) * maxWords.coerceAtLeast(1)
-        while (start < activeIndex && cues[start + 1].startUs - cues[start].endUs > pauseBreakUs) {
-            start++
+        // Build the visible phrase backwards from the currently spoken word.
+        // The previous implementation advanced from a fixed group boundary and
+        // therefore missed a pause immediately BEFORE the active word.
+        val groupSize = maxWords.coerceAtLeast(1)
+        val earliestAllowed = (activeIndex - groupSize + 1).coerceAtLeast(0)
+        var start = activeIndex
+        while (start > earliestAllowed) {
+            val gapUs = cues[start].startUs - cues[start - 1].endUs
+            if (gapUs > pauseBreakUs) break
+            start--
         }
         return start
     }
