@@ -83,6 +83,7 @@ object HighlightDiscovery {
 
         val allSignals = externalSignals + audioBursts
         val hasReplay = allSignals.any { it.kind == "replay" }
+        val hasFoundationMoment = allSignals.any { it.kind == "foundation_moment" }
         val hasVisualMotion = allSignals.any { it.kind == "visual_motion" }
         val hasFaceReaction = allSignals.any { it.kind == "face_reaction" }
         val hasAudioBurst = allSignals.any { it.kind == "audio_burst" }
@@ -105,6 +106,15 @@ object HighlightDiscovery {
                     val value = replay.maxOf { it.strength.coerceIn(0f, 1f) * it.confidence.coerceIn(0f, 1f) }
                     weighted += value * 0.25f
                     evidence += "Replay-interest signal"
+                }
+            }
+            if (hasFoundationMoment) {
+                weights += 0.18f
+                val recovered = overlapping.filter { it.kind == "foundation_moment" }
+                if (recovered.isNotEmpty()) {
+                    val value = recovered.maxOf { it.strength.coerceIn(0f, 1f) * it.confidence.coerceIn(0f, 1f) }
+                    weighted += value * 0.18f
+                    evidence += "Recovered-engine transcript/audience moment score"
                 }
             }
 

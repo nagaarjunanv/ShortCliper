@@ -1,4 +1,4 @@
-# DigiClips Pro 21.1.0 — APK foundation integration notes
+# DigiClips Pro 21.2.0 — APK foundation integration notes
 
 ## Inputs
 
@@ -42,3 +42,19 @@ The recovered `llm_analyzer.py` expects `llama_cpp`, which is not installed by t
 - No model SHA-256 manifest has been invented. Downloads are size/length checked, but cryptographic pinning remains a release requirement.
 - The current full-source YouTube import and recovered metadata-first window download are separate strategies; they are not combined into a false single pipeline.
 - Campaign Studio remains deferred. The initial product structure remains AI Brain, Editing Studio and Brand Studio.
+
+
+## 21.2.0 active integration update
+
+The recovered `clipper_engine.py` is now called through `foundation_adapter.analyze_extracted_info()` from the existing `stream_analyzer.download_youtube_video()` path. It consumes the same yt-dlp `info` object and timed caption events already retrieved by Pro; it does not issue a second metadata probe, run a second ASR pass, or download selected fragments. Its ranked moment windows, transcript summaries, hook suggestions and signal metrics are returned as `foundation_clips` and fused into `HighlightDiscovery` as a separate, confidence-weighted `foundation_moment` signal. Pro's Qwen/LiteRT brain remains the active reasoning model and verifies the candidate context; the recovered scoring output is evidence, not ground truth.
+
+The local-file path remains Pro-native. ASR selection is duration-aware (Base/Tiny preferred for long sources, Small for short sources when installed): streamed audio decode, Sherpa/Whisper, Silero VAD, visual sampling, candidate ranking, timestamp refinement and Media3 rendering. Repeated YouTube imports now validate ID/duration/upload date and reuse the existing source file when unchanged. A durable audio-analysis cache now reuses RMS bins, word cues, VAD intervals and transcription timing when the same source URI, source size/modified revision (or local-file size/mtime), duration, language and installed model-file signature are unchanged. Job-state writes use an atomic replace and the service avoids re-running already completed/cancelled jobs after redelivery.
+
+### Recovered modules and runtime boundaries
+
+- `clipper_engine.py`: active moment scoring is integrated via existing extracted metadata; its selected-window downloader remains callable but is intentionally not used by the current Media3 source-timeline renderer. Wiring fragment files directly into the current editor would require a source-time-to-fragment-time mapping contract first.
+- `live_stream_engine.py`: retained and exposed through `foundation_adapter` for live detection, preview, chat monitoring, polling, stop and HLS clip capture. The current VOD generation UI is not yet a live capture UI; this module is not advertised as an active live clipping workflow.
+- `llm_analyzer.py`: preserved as recovered source, but its `llama_cpp` runtime is not included in the Android Chaquopy dependency set. Pro uses its existing Qwen LiteRT brain instead; no unsupported llama.cpp inference is claimed.
+- `transcription_helper.py`: preserved as a legacy Vosk/PCM/subtitle helper. Pro's native Sherpa/Whisper streaming ASR is the active transcriber to avoid duplicate audio decoding and lower latency.
+
+The recovered engine's comment-based signal is only present when the existing yt-dlp metadata response contains comments; Pro does not make a second comments request solely to populate it. Missing replay/comment data is reported as unavailable, never fabricated.

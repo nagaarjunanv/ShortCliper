@@ -2,6 +2,8 @@ package com.digiclips.pro.service
 
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 enum class JobStatus { QUEUED, RUNNING, COMPLETED, CANCELLED, FAILED }
 
@@ -28,6 +30,8 @@ class PipelineJobStore(private val jobFile: File) {
     fun save(job: PersistedPipelineJob) {
         jobFile.parentFile?.mkdirs()
         val obj = JSONObject().apply {
+            put("schemaVersion", 2)
+            put("updatedAtMs", System.currentTimeMillis())
             put("jobId", job.jobId)
             put("sourceUriString", job.sourceUriString)
             put("youtubeUrl", job.youtubeUrl)
@@ -45,7 +49,22 @@ class PipelineJobStore(private val jobFile: File) {
             put("status", job.status.name)
             put("lastStage", job.lastStage)
         }
-        jobFile.writeText(obj.toString())
+        val temp = File(jobFile.parentFile, jobFile.name + ".part")
+        try {
+            temp.outputStream().use { stream ->
+                stream.write(obj.toString().toByteArray(Charsets.UTF_8))
+                stream.flush()
+                stream.fd.sync()
+            }
+            try {
+                Files.move(temp.toPath(), jobFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                Files.move(temp.toPath(), jobFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (error: Throwable) {
+            temp.delete()
+            throw error
+        }
     }
 
     fun load(): PersistedPipelineJob? {
@@ -67,7 +86,7 @@ class PipelineJobStore(private val jobFile: File) {
                 activeWordColorHex = o.optLong("activeWordColorHex", 0xFFFACC15L),
                 hookEnabled = o.optBoolean("hookEnabled", true),
                 customHookText = o.optString("customHookText", ""),
-                status = JobStatus.valueOf(o.optString("status", "QUEUED")),
+                status = runCatching { JobStatus.valueOf(o.optString("status", "QUEUED")) }.getOrDefault(JobStatus.QUEUED),
                 lastStage = o.optInt("lastStage", 0)
             )
         }.getOrNull()

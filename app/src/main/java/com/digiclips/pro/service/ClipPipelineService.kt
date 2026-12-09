@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -98,6 +100,8 @@ class ClipPipelineService : Service() {
                 val persisted = jobStore.load()
                 if (persisted == null) {
                     _state.value = PipelineUiState(isRunning = false, error = "No persisted job found.", finished = true)
+                } else if (persisted.status == JobStatus.COMPLETED || persisted.status == JobStatus.CANCELLED) {
+                    _state.value = PipelineUiState(isRunning = false, stage = persisted.lastStage, message = "Previous job ${persisted.status.name.lowercase()}.", finished = true)
                 } else {
                     runPersistedJob(persisted, jobStore)
                 }
@@ -131,6 +135,9 @@ class ClipPipelineService : Service() {
         val discoverySignals = mutableListOf<HighlightSignal>()
         var youtubeCaptionContext = ""
         var youtubeChapterContext = ""
+        var foundationMomentContext = ""
+        var foundationEngineStatus = "not-run"
+        var youtubeSourceReused = false
         val youtubeCaptionEvents = mutableListOf<TimedCaptionEvent>()
 
         // STAGE 1: Import (YouTube download if URL)
@@ -154,6 +161,33 @@ class ClipPipelineService : Service() {
                     activeUri = Uri.fromFile(File(localPath))
                 }
                 youtubeCaptionContext = obj.optString("transcript_script", "").take(8_000)
+                foundationEngineStatus = obj.optString("foundation_status", "not-reported")
+                youtubeSourceReused = obj.optBoolean("source_reused", false)
+                val recoveredClips = obj.optJSONArray("foundation_clips")
+                val recoveredLines = mutableListOf<String>()
+                if (recoveredClips != null) {
+                    for (i in 0 until recoveredClips.length()) {
+                        val moment = recoveredClips.optJSONObject(i) ?: continue
+                        val st = (moment.optDouble("start_sec", -1.0) * 1000.0).toLong()
+                        val en = (moment.optDouble("end_sec", -1.0) * 1000.0).toLong()
+                        if (st < 0L || en <= st || (durationMs > 0L && st >= durationMs)) continue
+                        val score = moment.optInt("viral_score", 0).coerceIn(0, 100)
+                        val hasTranscript = moment.optString("transcript_text", "").isNotBlank()
+                        val confidence = if (hasTranscript) 0.82f else 0.55f
+                        discoverySignals += HighlightSignal(
+                            startMs = st.coerceAtLeast(0L),
+                            endMs = en.coerceAtMost(durationMs.takeIf { it > 0L } ?: en),
+                            kind = "foundation_moment",
+                            strength = (score / 100f).coerceIn(0f, 1f),
+                            confidence = confidence
+                        )
+                        val hook = moment.optString("hook_title", "").take(100)
+                        val summary = moment.optString("summary", "").take(220)
+                        val why = moment.optString("why_viral", "").take(220)
+                        recoveredLines += "${st / 1000}s-${en / 1000}s score=$score hook=$hook summary=$summary why=$why"
+                    }
+                }
+                foundationMomentContext = recoveredLines.joinToString("\n").take(1800)
                 val captionEvents = obj.optJSONArray("caption_events")
                 if (captionEvents != null) {
                     for (i in 0 until captionEvents.length()) {
@@ -226,11 +260,34 @@ class ClipPipelineService : Service() {
         var vadProcessingMs = 0L
         var whisperDecodeMs = 0L
 
-        val transcriber = buildBestTranscriber(dir)
+        val transcriberChoice = buildBestTranscriber(dir, durationMs)
+        val transcriber = transcriberChoice.first
+        val asrModelName = transcriberChoice.second
         val langCode = if (captionLang == CaptionLanguage.TAMIL) "ta" else "en"
 
         val audioStageStartedAt = SystemClock.elapsedRealtime()
-        val streamRes = withContext(Dispatchers.IO) {
+        val sourceFileForCache = targetUri.path?.let(::File)
+        val cacheKey = AudioAnalysisCache.fingerprint(
+            sourceUri = targetUri.toString(),
+            sourceFile = sourceFileForCache,
+            durationMs = durationMs,
+            language = langCode,
+            modelProfile = "sherpa-whisper-v2:$asrModelName:" + (dir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }
+                ?.joinToString(",") { "${it.name}:${it.length()}:${it.lastModified()}" } ?: "no-model-files"),
+            sourceRevision = getSourceRevision(targetUri)
+        )
+        val audioCache = AudioAnalysisCache(File(filesDir, "analysis_cache/audio"))
+        val cachedAudio = audioCache.load(cacheKey)
+        val streamRes: Result<Unit> = if (cachedAudio != null) {
+            energySummary = cachedAudio.energy
+            allCues = cachedAudio.cues
+            vadIntervals = cachedAudio.vadIntervals
+            exactTimestamps = cachedAudio.exactTimestamps
+            whisperDecodeCount = cachedAudio.whisperDecodeCount
+            vadProcessingMs = cachedAudio.vadProcessingMs
+            whisperDecodeMs = cachedAudio.whisperDecodeMs
+            Result.success(Unit)
+        } else withContext(Dispatchers.IO) {
             runCatching {
                 val session = if (transcriber.isReady()) transcriber.createStreamingSession(langCode) else null
                 try {
@@ -258,6 +315,13 @@ class ClipPipelineService : Service() {
                 }
             }
         }
+        if (cachedAudio == null && streamRes.isSuccess && energySummary.totalDecodedSec > 0) {
+            audioCache.save(
+                cacheKey,
+                CachedAudioAnalysis(energySummary, allCues, vadIntervals, exactTimestamps, whisperDecodeCount, vadProcessingMs, whisperDecodeMs)
+            )
+            audioCache.prune()
+        }
 
         var usedYouTubeCaptionFallback = false
         if (allCues.isEmpty() && youtubeCaptionEvents.isNotEmpty()) {
@@ -274,9 +338,11 @@ class ClipPipelineService : Service() {
 
         val audioStageElapsedMs = SystemClock.elapsedRealtime() - audioStageStartedAt
         if (streamRes.isSuccess && energySummary.totalDecodedSec > 0) {
-            stageLogs += StageStatusLog("1. Import & Audio+Visual Scan", true, "Streamed ${energySummary.totalDecodedSec}s audio + ${visualResult.sampledFrameCount} visual frames / ${visualResult.faceSamples.size} face hits (${audioStageElapsedMs}ms)")
+            val cacheNote = if (cachedAudio != null) "; reused cached audio analysis" else "; cached for reuse"
+            val sourceNote = if (youtubeSourceReused) "; reused metadata-validated YouTube source" else ""
+            stageLogs += StageStatusLog("1. Import & Audio+Visual Scan", true, "Audio=${energySummary.totalDecodedSec}s + ${visualResult.sampledFrameCount} visual frames / ${visualResult.faceSamples.size} face hits (${audioStageElapsedMs}ms)$sourceNote$cacheNote")
             val timingNote = if (exactTimestamps) "exact token timestamps" else "estimated VAD/subtitle-segment timing"
-            stageLogs += StageStatusLog("2. Transcribe Audio", allCues.isNotEmpty(), "Words=${allCues.size}; VAD segments=${vadIntervals.size}; Whisper decodes=$whisperDecodeCount; VAD=${vadProcessingMs}ms; Whisper decode=${whisperDecodeMs}ms ($timingNote)")
+            stageLogs += StageStatusLog("2. Transcribe Audio", allCues.isNotEmpty(), "ASR=$asrModelName; Words=${allCues.size}; VAD segments=${vadIntervals.size}; Whisper decodes=$whisperDecodeCount; VAD=${vadProcessingMs}ms; Whisper decode=${whisperDecodeMs}ms${if (cachedAudio != null) " (cache hit)" else ""} ($timingNote)")
         } else {
             stageLogs += StageStatusLog("1. Import & Audio+Visual Scan", false, streamRes.exceptionOrNull()?.message ?: "Audio stream failed")
             val captionNote = if (usedYouTubeCaptionFallback) "Using ${allCues.size} estimated word cues from YouTube subtitles" else "Skipped: no local transcript or usable YouTube subtitles"
@@ -320,6 +386,7 @@ class ClipPipelineService : Service() {
                 append("pre-rank=${candidate.score}/100; evidence=${candidate.evidence.joinToString(", ").ifBlank { "no independent signal" }}\n")
             }
             if (youtubeChapterContext.isNotBlank()) append("Chapter boundaries:\n$youtubeChapterContext")
+            if (foundationMomentContext.isNotBlank()) append("\nRecovered DigiClips moment analysis (supporting signal, not ground truth):\n$foundationMomentContext")
             if (discoverySignals.none { it.kind == "replay" }) append("\nReplay heatmap unavailable; do not infer audience replay behaviour.")
         }.take(2600)
 
@@ -515,7 +582,7 @@ class ClipPipelineService : Service() {
         stageLogs += StageStatusLog(
             "3. AI Viral Brain",
             llmCount > 0 || refinedClips.isNotEmpty(),
-            "Brain=${llmModel?.name?.substringBefore(" (") ?: "Signals"}; windows=${rankedWindows.size}; LLM-ranked=$llmCount; selected=${refinedClips.joinToString { "${(it.endMs - it.startMs) / 1000}s" }}; elapsed=${aiStageElapsedMs}ms${if (aiFailureReason.isNotBlank()) "; $aiFailureReason" else ""}"
+            "Brain=${llmModel?.name?.substringBefore(" (") ?: "Signals"}; recovered-engine=$foundationEngineStatus; windows=${rankedWindows.size}; LLM-ranked=$llmCount; selected=${refinedClips.joinToString { "${(it.endMs - it.startMs) / 1000}s" }}; elapsed=${aiStageElapsedMs}ms${if (aiFailureReason.isNotBlank()) "; $aiFailureReason" else ""}"
         )
 
         val candidates = refinedClips.mapIndexed { idx, prop ->
@@ -606,34 +673,40 @@ class ClipPipelineService : Service() {
         )
     }
 
-    private fun buildBestTranscriber(dir: File): SherpaTranscriber {
-        val useSmall = File(dir, "small-encoder.int8.onnx").exists() &&
-            File(dir, "small-decoder.int8.onnx").exists() &&
-            File(dir, "small-tokens.txt").exists()
-        val useBase = File(dir, "base-encoder.int8.onnx").exists() &&
-            File(dir, "base-decoder.int8.onnx").exists() &&
-            File(dir, "base-tokens.txt").exists()
-        return when {
-            useSmall -> SherpaTranscriber(
-                File(dir, "silero_vad.onnx").absolutePath,
-                File(dir, "small-encoder.int8.onnx").absolutePath,
-                File(dir, "small-decoder.int8.onnx").absolutePath,
-                File(dir, "small-tokens.txt").absolutePath
-            )
-            useBase -> SherpaTranscriber(
-                File(dir, "silero_vad.onnx").absolutePath,
-                File(dir, "base-encoder.int8.onnx").absolutePath,
-                File(dir, "base-decoder.int8.onnx").absolutePath,
-                File(dir, "base-tokens.txt").absolutePath
-            )
-            else -> SherpaTranscriber(
-                File(dir, "silero_vad.onnx").absolutePath,
-                File(dir, "tiny-encoder.int8.onnx").absolutePath,
-                File(dir, "tiny-decoder.int8.onnx").absolutePath,
-                File(dir, "tiny-tokens.txt").absolutePath
-            )
+    private fun buildBestTranscriber(dir: File, durationMs: Long): Pair<SherpaTranscriber, String> {
+        fun exists(vararg names: String) = names.all { File(dir, it).isFile && File(dir, it).length() > 0L }
+        val hasTiny = exists("tiny-encoder.int8.onnx", "tiny-decoder.int8.onnx", "tiny-tokens.txt")
+        val hasBase = exists("base-encoder.int8.onnx", "base-decoder.int8.onnx", "base-tokens.txt")
+        val hasSmall = exists("small-encoder.int8.onnx", "small-decoder.int8.onnx", "small-tokens.txt")
+        val profile = AsrModelSelector.choose(hasTiny, hasBase, hasSmall, durationMs)
+            ?: com.digiclips.pro.ai.WhisperProfile.TINY
+        val prefix = when (profile) {
+            com.digiclips.pro.ai.WhisperProfile.TINY -> "tiny"
+            com.digiclips.pro.ai.WhisperProfile.BASE -> "base"
+            com.digiclips.pro.ai.WhisperProfile.SMALL -> "small"
         }
+        return SherpaTranscriber(
+            File(dir, "silero_vad.onnx").absolutePath,
+            File(dir, "$prefix-encoder.int8.onnx").absolutePath,
+            File(dir, "$prefix-decoder.int8.onnx").absolutePath,
+            File(dir, "$prefix-tokens.txt").absolutePath
+        ) to "whisper_${prefix}_int8"
     }
+
+    private fun getSourceRevision(uri: Uri): String = runCatching {
+        contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+            null, null, null
+        )?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use ""
+            val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+            val modifiedIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex) else -1L
+            val modified = if (modifiedIndex >= 0 && !cursor.isNull(modifiedIndex)) cursor.getLong(modifiedIndex) else -1L
+            "$size:$modified"
+        }.orEmpty()
+    }.getOrDefault("")
 
     private fun updateStatus(stage: Int, msg: String) {
         _state.value = _state.value.copy(isRunning = true, stage = stage, message = msg, finished = false, error = null)

@@ -88,8 +88,7 @@ def _normalize_chapters(info: dict, duration_sec: int):
 def download_youtube_video(url: str, output_dir: str, target_clip_sec: int = 30, num_clips: int = 2) -> str:
     os.makedirs(output_dir, exist_ok=True)
     out_path = os.path.join(output_dir, "yt_source.mp4")
-    if os.path.exists(out_path):
-        os.remove(out_path)
+    manifest_path = out_path + ".meta.json"
 
     ydl_opts = {
         "quiet": True,
@@ -100,13 +99,61 @@ def download_youtube_video(url: str, output_dir: str, target_clip_sec: int = 30,
         "format": "best[ext=mp4][height<=720]/best[ext=mp4]/b",
         "extractor_args": {"youtube": {"player_client": ["android", "ios", "web"]}},
     }
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=True)
+    info = None
+    source_reused = False
+    # Reuse an existing source only after a fresh metadata probe confirms the
+    # same video ID, duration and upload date. This avoids repeat full downloads.
+    if os.path.isfile(out_path) and os.path.getsize(out_path) > 100000 and os.path.isfile(manifest_path):
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                probe = ydl.extract_info(url, download=False)
+            with open(manifest_path, "r", encoding="utf-8") as fh:
+                cached_meta = json.load(fh)
+            same_video = (
+                str(probe.get("id") or "") == str(cached_meta.get("id") or "")
+                and abs(float(probe.get("duration") or 0) - float(cached_meta.get("duration") or 0)) <= 1.0
+                and str(probe.get("upload_date") or "") == str(cached_meta.get("upload_date") or "")
+            )
+            if same_video:
+                info = probe
+                source_reused = True
+        except Exception:
+            info = None
+
+    if info is None:
+        if os.path.exists(out_path):
+            os.remove(out_path)
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+        try:
+            with open(manifest_path, "w", encoding="utf-8") as fh:
+                json.dump({
+                    "id": str(info.get("id") or ""),
+                    "duration": float(info.get("duration") or 0),
+                    "upload_date": str(info.get("upload_date") or ""),
+                    "title": str(info.get("title") or ""),
+                }, fh)
+        except Exception:
+            pass
 
     duration = max(1, int(info.get("duration") or 60))
     captions = _fetch_caption_data(info)
     heatmap_peaks = _normalize_heatmap(info, duration)
     chapters = _normalize_chapters(info, duration)
+
+    # Reuse the same yt-dlp info + timed captions with the recovered DigiClips
+    # scoring engine. No second metadata probe and no second ASR pass.
+    foundation_analysis = {"status": "skipped", "clips": []}
+    try:
+        from foundation_adapter import analyze_extracted_info
+        foundation_analysis = analyze_extracted_info(
+            info, captions.get("events", []), num_clips, target_clip_sec
+        )
+    except Exception as foundation_error:
+        foundation_analysis = {
+            "status": "error", "clips": [],
+            "message": str(foundation_error)[:240]
+        }
 
     # Compatibility field: initial rough windows, not final clip decisions.
     rough_candidates = []
@@ -127,6 +174,7 @@ def download_youtube_video(url: str, output_dir: str, target_clip_sec: int = 30,
         "title": info.get("title", "YouTube Video"),
         "duration_sec": duration,
         "local_path": out_path if os.path.exists(out_path) else "",
+        "source_reused": source_reused,
         "transcript_script": captions["text"],
         "caption_events": captions["events"],
         "captions_available": captions["available"],
@@ -134,4 +182,10 @@ def download_youtube_video(url: str, output_dir: str, target_clip_sec: int = 30,
         "heatmap_peaks": heatmap_peaks,
         "chapters": chapters,
         "candidates": rough_candidates,
+        "foundation_engine": foundation_analysis.get("engine", "recovered_clip_scoring"),
+        "foundation_status": foundation_analysis.get("status", "skipped"),
+        "foundation_caption_cue_count": foundation_analysis.get("caption_cue_count", 0),
+        "foundation_clips": foundation_analysis.get("clips", []),
+        "foundation_error": foundation_analysis.get("message", ""),
+        "is_live": bool(info.get("is_live") or info.get("live_status") == "is_live"),
     })

@@ -19,7 +19,7 @@ Free, ad-free, watermark-free Android AI video clipper and studio editor.
 ## Build APK via GitHub Actions
 Push this repository to GitHub and run **Build DigiClips Pro APK** under **Actions** (`gradle assembleRelease --no-daemon`) to download the signed `arm64-v8a` APK from **Artifacts**.
 
-## Current source release: 21.1.0-ai-fast-exact
+## Previous source baseline: 21.1.0-ai-fast-exact
 
 - Candidate discovery now scores replay peaks, one-second local audio energy peaks, VAD speech density, creator chapters, and transcript emphasis punctuation before involving the LLM.
 - The LLM no longer scans every overlapping transcript chunk. It ranks only the top three candidate windows in one compact pass; a second bounded pass generates five hook options for the selected candidates. LiteRT-LM thinking is explicitly disabled and output tokens are capped.
@@ -33,6 +33,14 @@ Push this repository to GitHub and run **Build DigiClips Pro APK** under **Actio
 See `AI_BRAIN_VALIDATION_REPORT.md`, `AI_BRAIN_MODEL_INTEGRATION_NOTES.md`, and `RELEASE_AUDIT_AND_ROADMAP.md` for implemented scope and limitations. This is a source-level upgrade, not a production-certified APK. Full Gradle/CI, Media3 export, and physical-device performance tests are still required.
 
 
-## APK foundation merge (21.1.0)
+## APK foundation merge (21.2.0)
 
 See [FOUNDATION_INTEGRATION.md](FOUNDATION_INTEGRATION.md) for the recovered 1.0.15 Python modules, active-vs-reference integration boundaries, and build/test limitations.
+
+
+## 21.2.0 update
+See `SOURCE_CHANGELOG_21.2.0.md` and `FOUNDATION_INTEGRATION.md` for recovered engine fusion, persistent audio analysis caching, background job state hardening, and verification boundaries. The source ZIP is not a verified APK; build and device validation still require the Gradle wrapper JAR, Sherpa AAR, Android SDK/Gradle dependencies and a test device or emulator.
+
+
+## Verification report
+See `VERIFICATION_REPORT_21.2.0.md` for exact checks run, their results, and the remaining Android build/device-test blockers.

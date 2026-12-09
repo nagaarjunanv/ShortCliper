@@ -1,8 +1,8 @@
-# DigiClips Pro 21.1.0 build and verification status
+# DigiClips Pro 21.2.0 build and verification status
 
 ## Deliverable
 
-This archive is an updated Android Studio source project based on the supplied DigiClips Pro v21 source ZIP, with recoverable DigiClips 1.0.15 Python foundation modules and targeted reliability fixes.
+This archive is the DigiClips Pro 21.2.0 Android Studio source project based on the supplied v21 source ZIP, with recovered DigiClips 1.0.15 engine fusion, analysis caching and reliability improvements.
 
 ## Verified in this environment
 
@@ -22,3 +22,13 @@ This archive is an updated Android Studio source project based on the supplied D
 - No signed APK was generated. A release signing key was not supplied.
 
 The CI workflow already downloads and SHA-256 verifies the Sherpa AAR. Restore the Gradle wrapper JAR (or use installed Gradle 8.11.1) and run `gradle testDebugUnitTest assembleDebug` before treating this as a build-verified release.
+
+
+## 21.2.0 verification addendum
+- Python source compilation passed.
+- Duration-aware ASR selection added to reduce long-video latency when Base or Tiny is installed; no device benchmark is available.
+- Recovered scoring adapter synthetic test passed with timed caption fixtures.
+- Repeat-import smoke test passed: source metadata was revalidated and the video bytes were not downloaded a second time.
+- Kotlin source/unit tests added for recovered-moment signal fusion and audio-cache round-trip/invalidation; they have not been executed because Gradle cannot be bootstrapped in this offline environment.
+- Android build remains unverified: no `gradle-wrapper.jar`, no `app/libs/sherpa-onnx-2.0.3.aar`, no system Gradle, and DNS/network access to Gradle/GitHub is unavailable.
+- No installable APK, runtime performance benchmark, or physical-device compatibility claim is made.
