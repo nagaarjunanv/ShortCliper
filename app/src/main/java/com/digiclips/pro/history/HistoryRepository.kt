@@ -60,7 +60,28 @@ class HistoryRepository(private val context: Context) {
                             }
                         } ?: emptyList(),
                         hookText = co.optString("hookText", "WAIT FOR IT!"),
-                        isVertical916 = co.optBoolean("isVertical916", true)
+                        isVertical916 = co.optBoolean("isVertical916", true),
+                        layoutMode = runCatching { CanvasLayoutMode.valueOf(co.optString("layoutMode", "BLUR_BG")) }.getOrDefault(CanvasLayoutMode.BLUR_BG),
+                        resolution = runCatching { ExportResolution.valueOf(co.optString("resolution", "HD_720")) }.getOrDefault(ExportResolution.HD_720),
+                        captionsEnabled = co.optBoolean("captionsEnabled", true),
+                        captionLanguage = runCatching { CaptionLanguage.valueOf(co.optString("captionLanguage", "TANGLISH")) }.getOrDefault(CaptionLanguage.TANGLISH),
+                        captionFont = runCatching { CaptionFont.valueOf(co.optString("captionFont", "INTER_BLACK")) }.getOrDefault(CaptionFont.INTER_BLACK),
+                        captionAnimation = runCatching { CaptionAnimation.valueOf(co.optString("captionAnimation", "POP_BOUNCE")) }.getOrDefault(CaptionAnimation.POP_BOUNCE),
+                        activeWordColorHex = co.optLong("activeWordColorHex", 0xFFFACC15L),
+                        captionPosY = co.optDouble("captionPosY", 0.76).toFloat().coerceIn(0.05f, 0.95f),
+                        captionScale = co.optDouble("captionScale", 1.0).toFloat().coerceIn(0.5f, 2.0f),
+                        playbackSpeed = co.optDouble("playbackSpeed", 1.0).toFloat().coerceIn(0.25f, 3.0f),
+                        brandLogoUriString = co.optString("brandLogoUriString", ""),
+                        brandLogoShape = runCatching { BrandLogoShape.valueOf(co.optString("brandLogoShape", "SQUARE")) }.getOrDefault(BrandLogoShape.SQUARE),
+                        brandLogoCorner = runCatching { FacecamCorner.valueOf(co.optString("brandLogoCorner", "TOP_LEFT")) }.getOrDefault(FacecamCorner.TOP_LEFT),
+                        brandLogoScale = co.optDouble("brandLogoScale", 1.0).toFloat().coerceIn(0.4f, 2.0f),
+                        brandLogoOpacity = co.optDouble("brandLogoOpacity", 0.92).toFloat().coerceIn(0.1f, 1.0f),
+                        brandText = co.optString("brandText", ""),
+                        brandTextColorHex = co.optLong("brandTextColorHex", 0xFFFFFFFFL),
+                        brandTextPosY = co.optDouble("brandTextPosY", 0.90).toFloat().coerceIn(0.08f, 0.94f),
+                        watermarkText = co.optString("watermarkText", ""),
+                        watermarkMode = runCatching { WatermarkMode.valueOf(co.optString("watermarkMode", "NONE")) }.getOrDefault(WatermarkMode.NONE),
+                        watermarkOpacity = co.optDouble("watermarkOpacity", 0.22).toFloat().coerceIn(0.05f, 0.7f)
                     )
                     RenderedClipItem(
                         candidate = GeneratedClipCandidate(
@@ -156,6 +177,27 @@ class HistoryRepository(private val context: Context) {
                             })
                             put("hookText", es.hookText)
                             put("isVertical916", es.isVertical916)
+                            put("layoutMode", es.layoutMode.name)
+                            put("resolution", es.resolution.name)
+                            put("captionsEnabled", es.captionsEnabled)
+                            put("captionLanguage", es.captionLanguage.name)
+                            put("captionFont", es.captionFont.name)
+                            put("captionAnimation", es.captionAnimation.name)
+                            put("activeWordColorHex", es.activeWordColorHex)
+                            put("captionPosY", es.captionPosY.toDouble())
+                            put("captionScale", es.captionScale.toDouble())
+                            put("playbackSpeed", es.playbackSpeed.toDouble())
+                            put("brandLogoUriString", es.brandLogoUriString)
+                            put("brandLogoShape", es.brandLogoShape.name)
+                            put("brandLogoCorner", es.brandLogoCorner.name)
+                            put("brandLogoScale", es.brandLogoScale.toDouble())
+                            put("brandLogoOpacity", es.brandLogoOpacity.toDouble())
+                            put("brandText", es.brandText)
+                            put("brandTextColorHex", es.brandTextColorHex)
+                            put("brandTextPosY", es.brandTextPosY.toDouble())
+                            put("watermarkText", es.watermarkText)
+                            put("watermarkMode", es.watermarkMode.name)
+                            put("watermarkOpacity", es.watermarkOpacity.toDouble())
                             put("viralScore", item.candidate.viralScore)
                             put("summary", item.candidate.summary)
                             put("whyViral", item.candidate.whyViral)

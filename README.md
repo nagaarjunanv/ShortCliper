@@ -19,7 +19,7 @@ Free, ad-free, watermark-free Android AI video clipper and studio editor.
 ## Build APK via GitHub Actions
 Push this repository to GitHub and run **Build DigiClips Pro APK** under **Actions** (`gradle assembleRelease --no-daemon`) to download the signed `arm64-v8a` APK from **Artifacts**.
 
-## Current source release: 20.1.7-ai-fast-exact
+## Current source release: 21.1.0-ai-fast-exact
 
 - Candidate discovery now scores replay peaks, one-second local audio energy peaks, VAD speech density, creator chapters, and transcript emphasis punctuation before involving the LLM.
 - The LLM no longer scans every overlapping transcript chunk. It ranks only the top three candidate windows in one compact pass; a second bounded pass generates five hook options for the selected candidates. LiteRT-LM thinking is explicitly disabled and output tokens are capped.
@@ -31,3 +31,8 @@ Push this repository to GitHub and run **Build DigiClips Pro APK** under **Actio
 - The existing 100% on-device processing design is retained. CPU execution is used for the text model as the safe default; GPU/NPU is not forced without model/device compatibility benchmarks.
 
 See `AI_BRAIN_VALIDATION_REPORT.md`, `AI_BRAIN_MODEL_INTEGRATION_NOTES.md`, and `RELEASE_AUDIT_AND_ROADMAP.md` for implemented scope and limitations. This is a source-level upgrade, not a production-certified APK. Full Gradle/CI, Media3 export, and physical-device performance tests are still required.
+
+
+## APK foundation merge (21.1.0)
+
+See [FOUNDATION_INTEGRATION.md](FOUNDATION_INTEGRATION.md) for the recovered 1.0.15 Python modules, active-vs-reference integration boundaries, and build/test limitations.

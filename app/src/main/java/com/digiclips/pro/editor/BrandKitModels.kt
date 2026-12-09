@@ -22,6 +22,7 @@ data class BrandPreset(
 ) {
     fun applyTo(state: ClipEditorState): ClipEditorState = state.copy(
         brandLogoUriString = logoUriString,
+        brandLogoShape = logoShape,
         brandLogoCorner = logoCorner,
         brandLogoScale = logoScale,
         brandLogoOpacity = logoOpacity,
@@ -38,6 +39,7 @@ data class BrandPreset(
             id = id,
             name = name,
             logoUriString = state.brandLogoUriString,
+            logoShape = state.brandLogoShape,
             logoCorner = state.brandLogoCorner,
             logoScale = state.brandLogoScale,
             logoOpacity = state.brandLogoOpacity,
@@ -85,6 +87,7 @@ object BrandKitSerializer {
                     id = o.optString("id", "preset_$i"),
                     name = o.optString("name", "Custom Brand"),
                     logoUriString = o.optString("logoUriString", ""),
+                    logoShape = runCatching { BrandLogoShape.valueOf(o.optString("logoShape", "SQUARE")) }.getOrDefault(BrandLogoShape.SQUARE),
                     logoCorner = runCatching { FacecamCorner.valueOf(o.optString("logoCorner")) }.getOrDefault(FacecamCorner.TOP_LEFT),
                     logoScale = o.optDouble("logoScale", 1.0).toFloat().coerceIn(0.4f, 2.0f),
                     logoOpacity = o.optDouble("logoOpacity", 0.92).toFloat().coerceIn(0.1f, 1.0f),

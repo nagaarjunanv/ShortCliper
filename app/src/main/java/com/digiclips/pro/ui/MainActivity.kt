@@ -423,8 +423,11 @@ fun HomeScreen(
     val activeModelName = ModelCatalog.models.firstOrNull { it.id == activeModelId }?.name ?: "None (Tap Model Manager)"
     val activeBrand = remember(brandRepo) { brandRepo.getActivePreset() }
 
-    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             val retriever = MediaMetadataRetriever()
             val durationMs = runCatching {
                 retriever.setDataSource(context, uri)
@@ -486,7 +489,7 @@ fun HomeScreen(
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("VIDEO SOURCE", style = MaterialTheme.typography.labelSmall, color = sc.accent, fontWeight = FontWeight.Bold)
                     Button(
-                        onClick = { videoPicker.launch("video/*") },
+                        onClick = { videoPicker.launch(arrayOf("video/*")) },
                         colors = ButtonDefaults.buttonColors(containerColor = sc.accent),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth().height(48.dp)
@@ -661,7 +664,7 @@ fun HomeScreen(
                     if (videoUrl.isNotBlank()) {
                         onStartFromUrl(videoUrl)
                     } else {
-                        videoPicker.launch("video/*")
+                        videoPicker.launch(arrayOf("video/*"))
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = sc.accent),

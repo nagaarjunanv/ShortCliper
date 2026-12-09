@@ -12,6 +12,7 @@ import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -63,21 +64,54 @@ class Media3Clipper(private val context: Context) {
         clipIndex: Int
     ): File = suspendCancellableCoroutine { cont ->
         val outFile = File(context.cacheDir, "rendered_clip_${clipIndex}_${System.currentTimeMillis()}.mp4")
+        var activeTransformer: Transformer? = null
+        cont.invokeOnCancellation {
+            Handler(Looper.getMainLooper()).post {
+                runCatching { activeTransformer?.cancel() }
+                runCatching { outFile.delete() }
+            }
+        }
         val composition = buildComposition(sourceUri, state, cues)
         Handler(Looper.getMainLooper()).post {
+            if (!cont.isActive) {
+                outFile.delete()
+                return@post
+            }
             val transformer = Transformer.Builder(context)
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
                 .setAudioMimeType(MimeTypes.AUDIO_AAC)
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                        if (cont.isActive) cont.resumeWith(Result.success(outFile))
+                        if (!cont.isActive) {
+                            outFile.delete()
+                            return
+                        }
+                        val validation = runCatching {
+                            require(outFile.exists() && outFile.length() > 1024L) { "Export produced an empty or incomplete MP4." }
+                            val retriever = MediaMetadataRetriever()
+                            try {
+                                retriever.setDataSource(outFile.absolutePath)
+                                val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                                require(duration > 0L) { "Exported MP4 has no readable duration." }
+                            } finally {
+                                retriever.release()
+                            }
+                        }
+                        if (validation.isSuccess) cont.resumeWith(Result.success(outFile))
+                        else {
+                            outFile.delete()
+                            cont.resumeWith(Result.failure(validation.exceptionOrNull() ?: IllegalStateException("MP4 validation failed.")))
+                        }
                     }
                     override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                        outFile.delete()
                         if (cont.isActive) cont.resumeWith(Result.failure(exportException))
                     }
                 })
                 .build()
-            transformer.start(composition, outFile.absolutePath)
+            activeTransformer = transformer
+            if (cont.isActive) transformer.start(composition, outFile.absolutePath)
+            else outFile.delete()
         }
     }
 

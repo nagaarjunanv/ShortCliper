@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -219,12 +221,17 @@ class ModelStorageManager(private val context: Context) {
             val target = File(modelsDir, spec.fileName)
             val tmp = File(modelsDir, "${spec.fileName}.part")
             val conn = openFollowingRedirects(spec.downloadUrl)
+            var committed = false
             try {
                 val fileBytes = conn.contentLengthLong
+                if (fileBytes > 0L && modelsDir.usableSpace < fileBytes + 64L * 1024L * 1024L) {
+                    error("Not enough free storage to download ${spec.fileName} safely.")
+                }
+                tmp.delete()
+                var downloaded = 0L
                 conn.inputStream.use { input ->
                     tmp.outputStream().use { output ->
                         val buf = ByteArray(64 * 1024)
-                        var downloaded = 0L
                         var lastPct = -1
                         while (true) {
                             val read = input.read(buf)
@@ -242,10 +249,16 @@ class ModelStorageManager(private val context: Context) {
                         }
                     }
                 }
-                if (target.exists()) target.delete()
-                if (!tmp.renameTo(target)) error("Failed to save ${spec.fileName}")
+                if (downloaded <= 100_000L) error("Downloaded model file is unexpectedly small: ${spec.fileName}")
+                if (fileBytes > 0L && downloaded != fileBytes) error("Incomplete model download for ${spec.fileName}: $downloaded / $fileBytes bytes")
+                runCatching { Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE) }
+                    .getOrElse {
+                        Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    }
+                committed = true
             } finally {
                 conn.disconnect()
+                if (!committed) tmp.delete()
             }
         }
         if (model.tier != ModelTier.SPEECH) {
