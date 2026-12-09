@@ -23,7 +23,8 @@ data class HighlightCandidateWindow(
 /**
  * Cheap candidate discovery. It deliberately does not call an LLM and does not
  * equate loudness with virality. It fuses replay, local audio peaks, speech density,
- * dialogue punctuation and creator chapters, then leaves semantic/story ranking to the LLM.
+ * visual motion/scene cuts, face reactions, dialogue punctuation and creator chapters,
+ * then leaves semantic/story ranking to the LLM.
  */
 object HighlightDiscovery {
     fun discover(
@@ -81,7 +82,7 @@ object HighlightDiscovery {
             val replay = overlapping.filter { it.kind == "replay" }
             if (replay.isNotEmpty()) {
                 val value = replay.maxOf { it.strength.coerceIn(0f, 1f) * it.confidence.coerceIn(0f, 1f) }
-                weighted += value * 0.30f; weights += 0.30f
+                weighted += value * 0.25f; weights += 0.25f
                 evidence += "Replay-interest signal"
             }
 
@@ -94,8 +95,8 @@ object HighlightDiscovery {
                 val maxRms = rmsBins.maxOrNull()?.takeIf { it > 0f } ?: 1f
                 val avgEnergy = (windowRms.average().toFloat() / maxRms).coerceIn(0f, 1f)
                 val peakEnergy = ((windowRms.maxOrNull() ?: 0f) / maxRms).coerceIn(0f, 1f)
-                weighted += avgEnergy * 0.10f; weights += 0.10f
-                weighted += peakEnergy * 0.10f; weights += 0.10f
+                weighted += avgEnergy * 0.08f; weights += 0.08f
+                weighted += peakEnergy * 0.08f; weights += 0.08f
                 evidence += "Audio-energy baseline"
                 evidence += "Local audio peak"
             }
@@ -103,14 +104,28 @@ object HighlightDiscovery {
             if (vadIntervals.isNotEmpty()) {
                 val speechMs = vadIntervals.sumOf { v -> max(0L, min(end, v.endMs) - max(start, v.startMs)) }
                 val density = (speechMs.toFloat() / (end - start).coerceAtLeast(1L)).coerceIn(0f, 1f)
-                weighted += density * 0.25f; weights += 0.25f
+                weighted += density * 0.22f; weights += 0.22f
                 evidence += "Speech-activity density"
+            }
+
+            val visualMotion = overlapping.filter { it.kind == "visual_motion" }
+            if (visualMotion.isNotEmpty()) {
+                val value = visualMotion.maxOf { it.strength.coerceIn(0f, 1f) * it.confidence.coerceIn(0f, 1f) }
+                weighted += value * 0.14f; weights += 0.14f
+                evidence += "Visual scene/motion activity"
+            }
+
+            val faceReaction = overlapping.filter { it.kind == "face_reaction" }
+            if (faceReaction.isNotEmpty()) {
+                val value = faceReaction.maxOf { it.strength.coerceIn(0f, 1f) * it.confidence.coerceIn(0f, 1f) }
+                weighted += value * 0.12f; weights += 0.12f
+                evidence += "Face/expression presence"
             }
 
             val dialogue = overlapping.filter { it.kind == "dialogue" }
             if (dialogue.isNotEmpty()) {
                 val value = dialogue.maxOf { it.strength.coerceIn(0f, 1f) * it.confidence.coerceIn(0f, 1f) }
-                weighted += value * 0.15f; weights += 0.15f
+                weighted += value * 0.12f; weights += 0.12f
                 evidence += "Emphatic dialogue punctuation (heuristic)"
             }
             val chapters = overlapping.filter { it.kind == "chapter" }

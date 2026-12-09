@@ -4,8 +4,10 @@ enum class CanvasLayoutMode(val label: String) {
     BLUR_BG("Blur BG"),
     FILL_BG("Fill Color"),
     FULL_CROP("Full Crop"),
-    GAMING_SPLIT("Gaming Layout"),
-    FACE_TRACK("Face Track")
+    GAMING_SPLIT("Gaming Split"),
+    FACE_TRACK("Face Track"),
+    DUAL_PIP("Dual PiP"),
+    CINEMA_FIT("Cinema 16:9 Fit")
 }
 
 enum class FacecamCorner(val label: String) {
@@ -13,6 +15,12 @@ enum class FacecamCorner(val label: String) {
     TOP_RIGHT("Top-Right"),
     BOTTOM_LEFT("Bottom-Left"),
     BOTTOM_RIGHT("Bottom-Right")
+}
+
+enum class WatermarkMode(val label: String) {
+    NONE("Off"),
+    CORNER("Corner Tag"),
+    TILED("Tiled Subtle")
 }
 
 enum class ExportResolution(val label: String, val width: Int, val height: Int) {
@@ -54,14 +62,18 @@ enum class VideoFilterPreset(val label: String) {
     CRISP_BRIGHT("Crisp Bright")
 }
 
-enum class MotionKeyframeType { PUNCH_IN, SHAKE }
+enum class MotionKeyframeType(val label: String) {
+    PUNCH_IN("Punch-In"),
+    ZOOM_OUT("Zoom Out"),
+    SHAKE("Impact Shake")
+}
 
 data class MotionKeyframe(
     /** Time relative to the start of the selected clip. */
     val timeMs: Long,
     val durationMs: Long = 650L,
     val type: MotionKeyframeType = MotionKeyframeType.PUNCH_IN,
-    /** Zoom amount for PUNCH_IN (0.10 = 10%); normalized translation for SHAKE. */
+    /** Zoom amount for PUNCH_IN/ZOOM_OUT (0.10 = 10%); normalized translation for SHAKE. */
     val strength: Float = 0.10f
 )
 
@@ -83,6 +95,9 @@ data class ClipEditorState(
     val fillBgColorHex: Long = 0xFF000000,
     val facecamCorner: FacecamCorner = FacecamCorner.TOP_LEFT,
     val gamingTopSplitRatio: Float = 0.42f,
+    val faceTrackCenterX: Float = 0.5f,
+    val pipCorner: FacecamCorner = FacecamCorner.TOP_RIGHT,
+    val pipScale: Float = 0.34f,
     val resolution: ExportResolution = ExportResolution.HD_720,
     val hookBannerEnabled: Boolean = true,
     val hookText: String = "WAIT FOR THE END! 😱🔥",
@@ -110,7 +125,18 @@ data class ClipEditorState(
     val badgePosX: Float = 0.78f,
     val badgePosY: Float = 0.24f,
     val badgeScale: Float = 1.0f,
-    val filterPreset: VideoFilterPreset = VideoFilterPreset.NORMAL
+    val filterPreset: VideoFilterPreset = VideoFilterPreset.NORMAL,
+    // Brand Studio fields
+    val brandLogoUriString: String = "",
+    val brandLogoCorner: FacecamCorner = FacecamCorner.TOP_LEFT,
+    val brandLogoScale: Float = 1.0f,
+    val brandLogoOpacity: Float = 0.92f,
+    val brandText: String = "",
+    val brandTextColorHex: Long = 0xFFFFFFFF,
+    val brandTextPosY: Float = 0.90f,
+    val watermarkText: String = "",
+    val watermarkMode: WatermarkMode = WatermarkMode.NONE,
+    val watermarkOpacity: Float = 0.22f
 )
 
 data class GeneratedClipCandidate(

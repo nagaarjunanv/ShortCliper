@@ -25,7 +25,8 @@ data class LocalAiModel(
     val minRamGb: Int,
     val tier: ModelTier,
     val files: List<ModelFileSpec>,
-    val isRecommended: Boolean = false
+    val isRecommended: Boolean = false,
+    val isMultimodal: Boolean = false
 )
 
 object ModelCatalog {
@@ -115,7 +116,7 @@ object ModelCatalog {
         LocalAiModel(
             id = "qwen3_06b",
             name = "Qwen 3 0.6B (Fast Lite)",
-            subtitle = "Compact local text model for candidate ranking; actual speed depends on device, thermal state and prompt size.",
+            subtitle = "Compact local text model for 4 GB RAM phones.",
             sizeLabel = "~328 MB",
             minRamGb = 4,
             tier = ModelTier.LOW_RAM,
@@ -127,33 +128,34 @@ object ModelCatalog {
             )
         ),
         LocalAiModel(
-            id = "qwen3_17b",
-            name = "Qwen 3 1.7B Pro (AI Viral Brain)",
-            subtitle = "Higher-capacity local text reasoning model; use when memory and thermal headroom permit.",
-            sizeLabel = "~1.1 GB",
+            id = "qwen25_15b",
+            name = "Qwen 2.5 1.5B Instruct (Fast Viral Brain)",
+            subtitle = "Clean JSON reasoning with zero thinking-token overhead. Best speed/accuracy balance.",
+            sizeLabel = "~1.6 GB",
             minRamGb = 6,
             tier = ModelTier.BALANCED,
             files = listOf(
                 ModelFileSpec(
-                    "Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm",
-                    "https://huggingface.co/litert-community/Qwen3-1.7B/resolve/main/Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm"
+                    "Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm",
+                    "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm"
                 )
             ),
             isRecommended = true
         ),
         LocalAiModel(
-            id = "qwen3_4b",
-            name = "Qwen 3 4B (Max Accuracy)",
-            subtitle = "Highest-capacity local text reasoning model; memory and thermal intensive, benchmark before use.",
-            sizeLabel = "~2.3 GB",
+            id = "gemma4_e2b",
+            name = "Gemma 4 E2B (Multimodal Vision + Text)",
+            subtitle = "Best editing & hook reasoning. Inspects sampled video frames alongside transcripts.",
+            sizeLabel = "~2.58 GB",
             minRamGb = 8,
             tier = ModelTier.HIGH_ACCURACY,
             files = listOf(
                 ModelFileSpec(
-                    "qwen3_4b_mixed_int4.litertlm",
-                    "https://huggingface.co/litert-community/Qwen3-4B/resolve/main/qwen3_4b_mixed_int4.litertlm"
+                    "gemma-4-E2B-it.litertlm",
+                    "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm"
                 )
-            )
+            ),
+            isMultimodal = true
         )
     )
 }

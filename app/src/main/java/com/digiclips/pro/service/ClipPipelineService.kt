@@ -116,6 +116,7 @@ class ClipPipelineService : Service() {
         val storage = ModelStorageManager(applicationContext)
         val clipper = Media3Clipper(applicationContext)
         val historyRepo = HistoryRepository(applicationContext)
+        val activeBrandPreset = BrandKitRepository(applicationContext).getActivePreset()
         val brain = QwenViralBrain(applicationContext)
         val stageLogs = mutableListOf<StageStatusLog>()
         val dir = storage.modelsDir
@@ -190,7 +191,6 @@ class ClipPipelineService : Service() {
                     }
                     youtubeChapterContext = chapterLines.joinToString("\n").take(1200)
                 }
-                // Compatibility with older Python extractor output.
                 if (heatmapWindows.isEmpty()) {
                     val cands = obj.optJSONArray("candidates")
                     if (cands != null) for (i in 0 until cands.length()) {
@@ -215,9 +215,9 @@ class ClipPipelineService : Service() {
             return
         }
 
-        // STAGE 1 & 2 COMBINED STREAMING: Decode complete audio in 60s chunks (no 10-minute cap!) -> RMS bins + Silero VAD + Whisper
+        // STAGE 1 & 2 COMBINED STREAMING: Decode complete audio in 60s chunks -> RMS bins + Silero VAD + Whisper
         jobStore.updateStatus(JobStatus.RUNNING, 2)
-        updateStatus(2, "Streaming audio chunks -> Silero VAD + Whisper (${captionLang.label})...")
+        updateStatus(2, "Streaming audio -> Silero VAD + Whisper (${captionLang.label})...")
         var energySummary = com.digiclips.pro.audio.AudioEnergySummary(1, FloatArray(0), 0)
         var allCues: List<WordCue> = emptyList()
         var vadIntervals: List<VadSpeechInterval> = emptyList()
@@ -267,18 +267,22 @@ class ClipPipelineService : Service() {
             usedYouTubeCaptionFallback = allCues.isNotEmpty()
         }
 
+        // Visual & Face signal scan (scene-motion deltas + ML Kit face/smile presence)
+        updateStatus(2, "Scanning visual scene motion & face reactions...")
+        val visualResult = VisualSignalExtractor.analyze(applicationContext, targetUri, durationMs)
+        discoverySignals += visualResult.signals
+
         val audioStageElapsedMs = SystemClock.elapsedRealtime() - audioStageStartedAt
         if (streamRes.isSuccess && energySummary.totalDecodedSec > 0) {
-            stageLogs += StageStatusLog("1. Import & Audio Scan", true, "Streamed ${energySummary.totalDecodedSec}s audio in bounded 60s chunks (${audioStageElapsedMs}ms)")
+            stageLogs += StageStatusLog("1. Import & Audio+Visual Scan", true, "Streamed ${energySummary.totalDecodedSec}s audio + ${visualResult.sampledFrameCount} visual frames / ${visualResult.faceSamples.size} face hits (${audioStageElapsedMs}ms)")
             val timingNote = if (exactTimestamps) "exact token timestamps" else "estimated VAD/subtitle-segment timing"
-            stageLogs += StageStatusLog("2. Transcribe Audio", allCues.isNotEmpty(), "Words=${allCues.size}; VAD segments=${vadIntervals.size}; Whisper decodes=$whisperDecodeCount; VAD=${vadProcessingMs}ms; Whisper decode=${whisperDecodeMs}ms; total audio/transcription=${audioStageElapsedMs}ms ($timingNote)")
+            stageLogs += StageStatusLog("2. Transcribe Audio", allCues.isNotEmpty(), "Words=${allCues.size}; VAD segments=${vadIntervals.size}; Whisper decodes=$whisperDecodeCount; VAD=${vadProcessingMs}ms; Whisper decode=${whisperDecodeMs}ms ($timingNote)")
         } else {
-            stageLogs += StageStatusLog("1. Import & Audio Scan", false, streamRes.exceptionOrNull()?.message ?: "Audio stream failed")
+            stageLogs += StageStatusLog("1. Import & Audio+Visual Scan", false, streamRes.exceptionOrNull()?.message ?: "Audio stream failed")
             val captionNote = if (usedYouTubeCaptionFallback) "Using ${allCues.size} estimated word cues from YouTube subtitles" else "Skipped: no local transcript or usable YouTube subtitles"
             stageLogs += StageStatusLog("2. Transcribe Audio", allCues.isNotEmpty(), captionNote)
         }
 
-        // Punctuation is a cheap dialogue-emphasis cue, not proof of emotion.
         allCues.asSequence()
             .filter { it.word.trim().endsWith("!") || it.word.trim().endsWith("?") }
             .take(80)
@@ -311,12 +315,12 @@ class ClipPipelineService : Service() {
             if (discoverySignals.none { it.kind == "replay" }) append("\nReplay heatmap unavailable; do not infer audience replay behaviour.")
         }.take(2600)
 
-        // STAGE 3: Cheap full-video discovery -> one compact LLM rank pass over top 3 candidates.
+        // STAGE 3: Multi-signal candidate discovery -> one compact LLM rank pass over top 3 candidates.
         jobStore.updateStatus(JobStatus.RUNNING, 3)
-        updateStatus(3, "AI Brain ranking the 3 strongest candidate windows...")
-        val aiStageStartedAt = SystemClock.elapsedRealtime()
         val activeId = storage.getActiveModelId()
         val llmModel = ModelCatalog.models.firstOrNull { it.id == activeId }
+        updateStatus(3, "AI Brain (${llmModel?.name?.substringBefore(" (") ?: "Signal"}) ranking top candidates...")
+        val aiStageStartedAt = SystemClock.elapsedRealtime()
         val cheapWindows = discoveredWindows.sortedByDescending { it.score }
         val rankedWindows = cheapWindows.take(3)
         val candidateIds = rankedWindows.mapIndexed { index, candidate -> "C${index + 1}" to candidate }.toMap()
@@ -332,17 +336,30 @@ class ClipPipelineService : Service() {
                 append("\n")
             }
         }
+        val candidateKeyframes = if (llmModel?.isMultimodal == true && candidateIds.isNotEmpty()) {
+            VisualSignalExtractor.extractCandidateKeyframes(
+                context = applicationContext,
+                sourceUri = targetUri,
+                windows = candidateIds.mapValues { it.value.startMs to it.value.endMs },
+                cacheDir = cacheDir
+            )
+        } else emptyMap()
+
         val rawProposals = mutableListOf<RawClipProposal>()
         var aiFailureReason = ""
         val step3Res = withContext(Dispatchers.IO) {
             runCatching {
                 if (llmModel != null && candidateIds.isNotEmpty() && allCues.isNotEmpty()) {
-                    brain.init(File(dir, llmModel.files.first().fileName).absolutePath)
+                    brain.init(
+                        modelPath = File(dir, llmModel.files.first().fileName).absolutePath,
+                        supportsVision = llmModel.isMultimodal
+                    )
                     try {
                         val rankingReply = brain.rankCandidateWindows(
                             candidateContext = candidateTranscripts,
                             languageHint = captionLang.label,
-                            discoveryEvidence = discoveryEvidence
+                            discoveryEvidence = discoveryEvidence,
+                            candidateKeyframes = candidateKeyframes
                         )
                         val jsonStart = rankingReply.indexOf("[")
                         val jsonEnd = rankingReply.lastIndexOf("]")
@@ -362,13 +379,11 @@ class ClipPipelineService : Service() {
                                     hookHeadline = item.optString("hook_line", ""),
                                     llmScore = item.optInt("score", window.score).coerceIn(0, 100),
                                     summary = item.optString("summary", "Selected candidate window."),
-                                    whyViral = item.optString("reason", "Ranked from story, hook and payoff evidence."),
+                                    whyViral = item.optString("reason", "Ranked from story, hook, visual and payoff evidence."),
                                     hookStartMs = hookMs
                                 )
                             }
                             rawProposals += parsed
-                            // If the model omits a candidate, retain a deterministic pre-ranked
-                            // window so the requested number of clips can still be produced.
                             for (window in discoveredWindows.sortedByDescending { it.score }) {
                                 if (rawProposals.size >= job.numClips) break
                                 if (rawProposals.none { it.startMs == window.startMs }) {
@@ -383,7 +398,6 @@ class ClipPipelineService : Service() {
                                 }
                             }
                         }
-                        // The hook copy pass runs only after the ranked clip windows are known.
                         val rankedProposals = rawProposals.filter { it.llmScore != null }.sortedByDescending { it.llmScore ?: 0 }.take(job.numClips)
                         if (rankedProposals.isNotEmpty() && job.customHookText.isBlank()) {
                             val hookContext = buildString {
@@ -425,8 +439,8 @@ class ClipPipelineService : Service() {
             }
         }
         step3Res.exceptionOrNull()?.let { aiFailureReason = it.message ?: "AI ranking failed" }
+        candidateKeyframes.values.forEach { runCatching { File(it).delete() } }
 
-        // Keep deterministic candidates when the model fails; never invent AI scores.
         if (rawProposals.isEmpty()) {
             cheapWindows.forEach { window ->
                 if (rawProposals.size >= job.numClips) return@forEach
@@ -436,13 +450,11 @@ class ClipPipelineService : Service() {
                     hookHeadline = if (job.customHookText.isNotBlank()) job.customHookText else "",
                     llmScore = null,
                     summary = "Candidate window ${window.startMs / 1000}s-${window.endMs / 1000}s.",
-                    whyViral = "Cheap signal ranking only: ${window.evidence.joinToString(", ").ifBlank { "no independent signal" }}"
+                    whyViral = "Multi-signal ranking only: ${window.evidence.joinToString(", ").ifBlank { "no independent signal" }}"
                 )
             }
         }
 
-        // Every visible hook must be grounded in words from its own clip; no generic
-        // default hook is injected when a usable spoken phrase exists.
         for (index in rawProposals.indices) {
             val proposal = rawProposals[index]
             val transcript = CueClipper.clipCuesToWindow(allCues, proposal.startMs, proposal.endMs).joinToString(" ") { it.word }
@@ -463,7 +475,7 @@ class ClipPipelineService : Service() {
         stageLogs += StageStatusLog(
             "3. AI Viral Brain",
             llmCount > 0 || refinedClips.isNotEmpty(),
-            "Candidate windows=${rankedWindows.size}; LLM-ranked=$llmCount; requested=${job.clipDurationSec}s; selected=${refinedClips.joinToString { "${(it.endMs - it.startMs) / 1000}s" }}; elapsed=${aiStageElapsedMs}ms; ${aiFailureReason.ifBlank { "thinking disabled; compact output cap; hook generation separated" }}"
+            "Brain=${llmModel?.name?.substringBefore(" (") ?: "Signals"}; windows=${rankedWindows.size}; LLM-ranked=$llmCount; selected=${refinedClips.joinToString { "${(it.endMs - it.startMs) / 1000}s" }}; elapsed=${aiStageElapsedMs}ms${if (aiFailureReason.isNotBlank()) "; $aiFailureReason" else ""}"
         )
 
         val candidates = refinedClips.mapIndexed { idx, prop ->
@@ -477,27 +489,29 @@ class ClipPipelineService : Service() {
                 clipStartMs = prop.startMs,
                 clipEndMs = prop.endMs
             )
+            val faceCenter = VisualSignalExtractor.estimateFaceCenterX(visualResult.faceSamples, prop.startMs, prop.endMs) ?: 0.5f
+            val baseState = ClipEditorState(
+                sourceUriString = targetUri.toString(),
+                clipTitle = "Viral Clip #${idx + 1}",
+                totalDurationMs = durationMs.coerceAtLeast(1000L),
+                windowMinMs = prop.startMs,
+                windowMaxMs = prop.endMs,
+                startMs = prop.startMs,
+                endMs = prop.endMs,
+                hookMarkerMs = prop.hookStartMs?.coerceIn(prop.startMs, prop.endMs),
+                motionKeyframes = keyframes,
+                faceTrackCenterX = faceCenter,
+                isVertical916 = job.isVertical916,
+                resolution = resolution,
+                hookBannerEnabled = job.hookEnabled,
+                hookText = job.customHookText.ifBlank { prop.hookHeadline.ifBlank { "WAIT FOR IT" } },
+                captionsEnabled = job.captionsEnabled,
+                captionLanguage = captionLang,
+                activeWordColorHex = job.activeWordColorHex
+            )
             GeneratedClipCandidate(
                 index = idx + 1,
-                editorState = ClipEditorState(
-                    sourceUriString = targetUri.toString(),
-                    clipTitle = "Viral Clip #${idx + 1}",
-                    totalDurationMs = durationMs.coerceAtLeast(1000L),
-                    // The trim handles are constrained to this AI-selected exact-duration window.
-                    windowMinMs = prop.startMs,
-                    windowMaxMs = prop.endMs,
-                    startMs = prop.startMs,
-                    endMs = prop.endMs,
-                    hookMarkerMs = prop.hookStartMs?.coerceIn(prop.startMs, prop.endMs),
-                    motionKeyframes = keyframes,
-                    isVertical916 = job.isVertical916,
-                    resolution = resolution,
-                    hookBannerEnabled = job.hookEnabled,
-                    hookText = job.customHookText.ifBlank { prop.hookHeadline.ifBlank { "WAIT FOR IT" } },
-                    captionsEnabled = job.captionsEnabled,
-                    captionLanguage = captionLang,
-                    activeWordColorHex = job.activeWordColorHex
-                ),
+                editorState = activeBrandPreset.applyTo(baseState),
                 viralScore = scored.totalScore,
                 summary = prop.summary,
                 whyViral = "${prop.whyViral} (${scored.reasonBreakdown})",

@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -23,10 +24,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.background
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.digiclips.pro.ai.CueClipper
 import com.digiclips.pro.audio.AudioDecoder
 import com.digiclips.pro.audio.SherpaTranscriber
 import com.digiclips.pro.editor.*
@@ -35,7 +36,6 @@ import com.digiclips.pro.history.PipelineRunRecord
 import com.digiclips.pro.models.ModelCatalog
 import com.digiclips.pro.models.ModelStorageManager
 import com.digiclips.pro.models.ModelTier
-import com.digiclips.pro.ai.CueClipper
 import com.digiclips.pro.service.ClipPipelineService
 import com.digiclips.pro.service.JobStatus
 import com.digiclips.pro.service.PersistedPipelineJob
@@ -47,7 +47,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-enum class Screen { HOME, MODELS, PIPELINE, RESULTS, HISTORY, EDITOR }
+enum class Screen { HOME, MODELS, BRAND_STUDIO, PIPELINE, RESULTS, HISTORY, EDITOR }
 
 data class GenerationConfig(
     val numClips: Int = 2,
@@ -68,287 +68,309 @@ class MainActivity : ComponentActivity() {
         val storage = ModelStorageManager(applicationContext)
         val clipper = Media3Clipper(applicationContext)
         val historyRepo = HistoryRepository(applicationContext)
+        val brandRepo = BrandKitRepository(applicationContext)
 
         setContent {
-            var isDarkStudio by remember { mutableStateOf(false) }
-            MaterialTheme(colorScheme = if (isDarkStudio) darkColorScheme(primary = Color(0xFF818CF8)) else lightColorScheme(primary = Color(0xFF4F46E5))) {
-                val context = LocalContext.current
-                val scope = rememberCoroutineScope()
-                val pipelineState by ClipPipelineService.state.collectAsState()
-
-                var screen by remember { mutableStateOf(if (pipelineState.isRunning) Screen.PIPELINE else Screen.HOME) }
-                var genConfig by remember { mutableStateOf(GenerationConfig()) }
-                var editorState by remember { mutableStateOf(ClipEditorState()) }
-                var cues by remember { mutableStateOf<List<WordCue>>(emptyList()) }
-                var renderedClips by remember { mutableStateOf<List<RenderedClipItem>>(emptyList()) }
-                var historyRuns by remember { mutableStateOf<List<PipelineRunRecord>>(historyRepo.loadAll()) }
-                var isExporting by remember { mutableStateOf(false) }
-                var isTranscribing by remember { mutableStateOf(false) }
-                var editorStatus by remember { mutableStateOf("") }
-                var homeError by remember { mutableStateOf("") }
-                var showMissingModelsDialog by remember { mutableStateOf<String?>(null) }
-
-                // Observe background ForegroundService completion
-                LaunchedEffect(pipelineState.finished, pipelineState.error) {
-                    if (pipelineState.finished && screen == Screen.PIPELINE) {
-                        if (pipelineState.error != null) {
-                            homeError = pipelineState.error!!
-                            screen = Screen.HOME
-                        } else {
-                            renderedClips = pipelineState.completedClips
-                            cues = pipelineState.completedCues
-                            historyRuns = historyRepo.loadAll()
-                            screen = Screen.RESULTS
-                        }
-                        ClipPipelineService.resetState()
-                    }
-                }
-
-                BackHandler(enabled = screen != Screen.HOME) {
-                    when (screen) {
-                        Screen.EDITOR -> screen = if (renderedClips.isNotEmpty()) Screen.RESULTS else Screen.HOME
-                        Screen.RESULTS, Screen.MODELS, Screen.HISTORY -> screen = Screen.HOME
-                        Screen.PIPELINE -> {}
-                        Screen.HOME -> {}
-                    }
-                }
-
-                if (showMissingModelsDialog != null) {
-                    AlertDialog(
-                        onDismissRequest = { showMissingModelsDialog = null },
-                        title = { Text("Required AI Models Missing", fontWeight = FontWeight.Bold) },
-                        text = { Text(showMissingModelsDialog!!) },
-                        confirmButton = {
-                            Button(onClick = {
-                                showMissingModelsDialog = null
-                                screen = Screen.MODELS
-                            }) { Text("Open Model Manager") }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { showMissingModelsDialog = null }) { Text("Cancel") }
-                        }
-                    )
-                }
-
-                fun verifyRequiredModels(): Boolean {
-                    val vad = ModelCatalog.models.first { it.id == "silero_vad" }
-                    val whisperTiny = ModelCatalog.models.first { it.id == "whisper_tiny_int8" }
-                    val whisperBase = ModelCatalog.models.first { it.id == "whisper_base_int8" }
-                    val whisperSmall = ModelCatalog.models.first { it.id == "whisper_small_int8" }
-                    val activeId = storage.getActiveModelId()
-                    val llm = ModelCatalog.models.firstOrNull { it.id == activeId && it.tier != ModelTier.SPEECH }
-
-                    val missing = mutableListOf<String>()
-                    if (!storage.isDownloaded(vad)) missing += "• Silero VAD (~2 MB)"
-                    if (!storage.isDownloaded(whisperTiny) && !storage.isDownloaded(whisperBase) && !storage.isDownloaded(whisperSmall)) missing += "• Whisper Tiny (~99 MB), Base (~161 MB), or Small (~375 MB)"
-                    if (llm == null || !storage.isDownloaded(llm)) missing += "• A Qwen 3 model (0.6B, 1.7B, or 4B)"
-
-                    if (missing.isNotEmpty()) {
-                        showMissingModelsDialog = "Please download & activate these required models before clipping:\n\n" + missing.joinToString("\n")
-                        return false
-                    }
-                    return true
-                }
-
-                val jobStore = remember { PipelineJobStore(File(context.filesDir, "active_job.json")) }
-                fun startBackgroundPipeline(uri: Uri?, youtubeUrl: String?, label: String, durMs: Long) {
-                    if (!verifyRequiredModels()) return
-                    homeError = ""
-                    ClipPipelineService.resetState()
-                    jobStore.save(
-                        PersistedPipelineJob(
-                            jobId = System.currentTimeMillis().toString(),
-                            sourceUriString = uri?.toString() ?: "",
-                            youtubeUrl = youtubeUrl ?: "",
-                            sourceLabel = label,
-                            durationMs = durMs,
-                            numClips = genConfig.numClips,
-                            clipDurationSec = genConfig.clipDurationSec,
-                            isVertical916 = genConfig.isVertical916,
-                            resolutionName = genConfig.resolution.name,
-                            captionsEnabled = genConfig.captionsEnabled,
-                            captionLanguageName = genConfig.captionLanguage.name,
-                            activeWordColorHex = genConfig.activeWordColorHex,
-                            hookEnabled = genConfig.hookEnabled,
-                            customHookText = genConfig.customHookText,
-                            status = JobStatus.QUEUED,
-                            lastStage = 0
-                        )
-                    )
-
-                    val intent = Intent(context, ClipPipelineService::class.java).apply {
-                        action = ClipPipelineService.ACTION_START_JOB
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        context.startForegroundService(intent)
+            var isDarkStudio by remember { mutableStateOf(true) }
+            val palette = if (isDarkStudio) DarkStudioPalette else LightStudioPalette
+            CompositionLocalProvider(LocalStudioColors provides palette) {
+                MaterialTheme(
+                    colorScheme = if (isDarkStudio) {
+                        darkColorScheme(primary = palette.accent, background = palette.bg, surface = palette.surface)
                     } else {
-                        context.startService(intent)
+                        lightColorScheme(primary = palette.accent, background = palette.bg, surface = palette.surface)
                     }
-                    screen = Screen.PIPELINE
-                }
+                ) {
+                    val context = LocalContext.current
+                    val scope = rememberCoroutineScope()
+                    val pipelineState by ClipPipelineService.state.collectAsState()
 
-                when (screen) {
-                    Screen.HOME -> HomeScreen(
-                        storage = storage,
-                        config = genConfig,
-                        errorText = homeError,
-                        onConfigChange = { genConfig = it },
-                        onOpenModels = { screen = Screen.MODELS },
-                        isDarkStudio = isDarkStudio,
-                        onToggleTheme = { isDarkStudio = !isDarkStudio },
-                        onOpenHistory = {
-                            historyRuns = historyRepo.loadAll()
-                            screen = Screen.HISTORY
-                        },
-                        onPickLocalVideo = { uri, dur -> startBackgroundPipeline(uri, null, "Local Video", dur) },
-                        onStartFromUrl = { url -> startBackgroundPipeline(null, url, "YouTube Video", 60_000L) }
-                    )
-                    Screen.MODELS -> ModelManagerScreen(storage = storage, onDone = { screen = Screen.HOME })
-                    Screen.HISTORY -> HistoryScreen(
-                        runs = historyRuns,
-                        onOpenResults = { run ->
-                            cues = run.cues
-                            renderedClips = run.clips
-                            screen = Screen.RESULTS
-                        },
-                        onEditClip = { run, item ->
-                            cues = run.cues
-                            editorState = item.candidate.editorState
-                            editorStatus = ""
-                            screen = Screen.EDITOR
-                        },
-                        onDeleteRuns = { ids ->
-                            historyRepo.deleteRuns(ids)
-                            historyRuns = historyRepo.loadAll()
-                        },
-                        onDeleteAll = {
-                            historyRepo.deleteAll()
-                            historyRuns = emptyList()
-                        },
-                        onBack = { screen = Screen.HOME }
-                    )
-                    Screen.PIPELINE -> PipelineScreen(
-                        currentStage = pipelineState.stage,
-                        stageMessage = pipelineState.message.ifBlank { "Running in background..." },
-                        onCancel = {
-                            val cancelIntent = Intent(context, ClipPipelineService::class.java).apply {
-                                action = ClipPipelineService.ACTION_CANCEL_JOB
+                    var screen by remember { mutableStateOf(if (pipelineState.isRunning) Screen.PIPELINE else Screen.HOME) }
+                    var genConfig by remember { mutableStateOf(GenerationConfig()) }
+                    var editorState by remember { mutableStateOf(ClipEditorState()) }
+                    var cues by remember { mutableStateOf<List<WordCue>>(emptyList()) }
+                    var renderedClips by remember { mutableStateOf<List<RenderedClipItem>>(emptyList()) }
+                    var historyRuns by remember { mutableStateOf<List<PipelineRunRecord>>(historyRepo.loadAll()) }
+                    var isExporting by remember { mutableStateOf(false) }
+                    var isTranscribing by remember { mutableStateOf(false) }
+                    var editorStatus by remember { mutableStateOf("") }
+                    var homeError by remember { mutableStateOf("") }
+                    var showMissingModelsDialog by remember { mutableStateOf<String?>(null) }
+
+                    LaunchedEffect(pipelineState.finished, pipelineState.error) {
+                        if (pipelineState.finished && screen == Screen.PIPELINE) {
+                            if (pipelineState.error != null) {
+                                homeError = pipelineState.error!!
+                                screen = Screen.HOME
+                            } else {
+                                renderedClips = pipelineState.completedClips
+                                cues = pipelineState.completedCues
+                                historyRuns = historyRepo.loadAll()
+                                screen = Screen.RESULTS
                             }
-                            context.startService(cancelIntent)
-                            screen = Screen.HOME
+                            ClipPipelineService.resetState()
                         }
-                    )
-                    Screen.RESULTS -> ResultsScreen(
-                        clips = renderedClips,
-                        onSaveToGallery = { item ->
-                            val f = item.renderedFilePath?.let { File(it) }
-                            if (f != null && f.isFile && f.exists() && f.length() > 0L) {
-                                clipper.saveExistingFileToMovies(f)
-                            } else {
-                                "Rendered clip is missing or empty. Export it again before saving."
+                    }
+
+                    BackHandler(enabled = screen != Screen.HOME) {
+                        when (screen) {
+                            Screen.EDITOR -> screen = if (renderedClips.isNotEmpty()) Screen.RESULTS else Screen.HOME
+                            Screen.RESULTS, Screen.MODELS, Screen.BRAND_STUDIO, Screen.HISTORY -> screen = Screen.HOME
+                            Screen.PIPELINE, Screen.HOME -> {}
+                        }
+                    }
+
+                    if (showMissingModelsDialog != null) {
+                        AlertDialog(
+                            onDismissRequest = { showMissingModelsDialog = null },
+                            title = { Text("Required AI Models Missing", fontWeight = FontWeight.Bold) },
+                            text = { Text(showMissingModelsDialog!!) },
+                            confirmButton = {
+                                Button(onClick = {
+                                    showMissingModelsDialog = null
+                                    screen = Screen.MODELS
+                                }) { Text("Open Model Manager") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showMissingModelsDialog = null }) { Text("Cancel") }
                             }
-                        },
-                        onExportSrt = { item ->
-                            val rel = CueClipper.clipCuesToWindow(cues, item.candidate.editorState.startMs, item.candidate.editorState.endMs)
-                            if (rel.isEmpty()) {
-                                "No captions to export."
-                            } else {
-                                fun fmt(us: Long): String {
-                                    val ms = us / 1000L
-                                    val h = ms / 3600000L
-                                    val m = (ms % 3600000L) / 60000L
-                                    val s = (ms % 60000L) / 1000L
-                                    val r = ms % 1000L
-                                    return "%02d:%02d:%02d,%03d".format(h, m, s, r)
+                        )
+                    }
+
+                    fun verifyRequiredModels(): Boolean {
+                        val vad = ModelCatalog.models.first { it.id == "silero_vad" }
+                        val whisperTiny = ModelCatalog.models.first { it.id == "whisper_tiny_int8" }
+                        val whisperBase = ModelCatalog.models.first { it.id == "whisper_base_int8" }
+                        val whisperSmall = ModelCatalog.models.first { it.id == "whisper_small_int8" }
+                        val activeId = storage.getActiveModelId()
+                        val llm = ModelCatalog.models.firstOrNull { it.id == activeId && it.tier != ModelTier.SPEECH }
+
+                        val missing = mutableListOf<String>()
+                        if (!storage.isDownloaded(vad)) missing += "• Silero VAD (~2 MB)"
+                        if (!storage.isDownloaded(whisperTiny) && !storage.isDownloaded(whisperBase) && !storage.isDownloaded(whisperSmall)) {
+                            missing += "• Whisper Tiny (~99 MB), Base (~161 MB), or Small (~375 MB)"
+                        }
+                        if (llm == null || !storage.isDownloaded(llm)) {
+                            missing += "• An AI Brain model (Qwen 2.5 1.5B, Gemma 4 E2B, or Qwen 3 0.6B)"
+                        }
+
+                        if (missing.isNotEmpty()) {
+                            showMissingModelsDialog = "Please download & activate these required models before clipping:\n\n" + missing.joinToString("\n")
+                            return false
+                        }
+                        return true
+                    }
+
+                    val jobStore = remember { PipelineJobStore(File(context.filesDir, "active_job.json")) }
+                    fun startBackgroundPipeline(uri: Uri?, youtubeUrl: String?, label: String, durMs: Long) {
+                        if (!verifyRequiredModels()) return
+                        homeError = ""
+                        ClipPipelineService.resetState()
+                        jobStore.save(
+                            PersistedPipelineJob(
+                                jobId = System.currentTimeMillis().toString(),
+                                sourceUriString = uri?.toString() ?: "",
+                                youtubeUrl = youtubeUrl ?: "",
+                                sourceLabel = label,
+                                durationMs = durMs,
+                                numClips = genConfig.numClips,
+                                clipDurationSec = genConfig.clipDurationSec,
+                                isVertical916 = genConfig.isVertical916,
+                                resolutionName = genConfig.resolution.name,
+                                captionsEnabled = genConfig.captionsEnabled,
+                                captionLanguageName = genConfig.captionLanguage.name,
+                                activeWordColorHex = genConfig.activeWordColorHex,
+                                hookEnabled = genConfig.hookEnabled,
+                                customHookText = genConfig.customHookText,
+                                status = JobStatus.QUEUED,
+                                lastStage = 0
+                            )
+                        )
+
+                        val intent = Intent(context, ClipPipelineService::class.java).apply {
+                            action = ClipPipelineService.ACTION_START_JOB
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            context.startForegroundService(intent)
+                        } else {
+                            context.startService(intent)
+                        }
+                        screen = Screen.PIPELINE
+                    }
+
+                    when (screen) {
+                        Screen.HOME -> HomeScreen(
+                            storage = storage,
+                            brandRepo = brandRepo,
+                            config = genConfig,
+                            errorText = homeError,
+                            onConfigChange = { genConfig = it },
+                            onOpenModels = { screen = Screen.MODELS },
+                            onOpenBrandStudio = { screen = Screen.BRAND_STUDIO },
+                            isDarkStudio = isDarkStudio,
+                            onToggleTheme = { isDarkStudio = !isDarkStudio },
+                            onOpenHistory = {
+                                historyRuns = historyRepo.loadAll()
+                                screen = Screen.HISTORY
+                            },
+                            onPickLocalVideo = { uri, dur -> startBackgroundPipeline(uri, null, "Local Video", dur) },
+                            onStartFromUrl = { url -> startBackgroundPipeline(null, url, "YouTube Video", 60_000L) }
+                        )
+                        Screen.MODELS -> ModelManagerScreen(storage = storage, onDone = { screen = Screen.HOME })
+                        Screen.BRAND_STUDIO -> BrandStudioScreen(repo = brandRepo, onBack = { screen = Screen.HOME })
+                        Screen.HISTORY -> HistoryScreen(
+                            runs = historyRuns,
+                            onOpenResults = { run ->
+                                cues = run.cues
+                                renderedClips = run.clips
+                                screen = Screen.RESULTS
+                            },
+                            onEditClip = { run, item ->
+                                cues = run.cues
+                                editorState = item.candidate.editorState
+                                editorStatus = ""
+                                screen = Screen.EDITOR
+                            },
+                            onDeleteRuns = { ids ->
+                                historyRepo.deleteRuns(ids)
+                                historyRuns = historyRepo.loadAll()
+                            },
+                            onDeleteAll = {
+                                historyRepo.deleteAll()
+                                historyRuns = emptyList()
+                            },
+                            onBack = { screen = Screen.HOME }
+                        )
+                        Screen.PIPELINE -> PipelineScreen(
+                            currentStage = pipelineState.stage,
+                            stageMessage = pipelineState.message.ifBlank { "Running in background..." },
+                            onCancel = {
+                                val cancelIntent = Intent(context, ClipPipelineService::class.java).apply {
+                                    action = ClipPipelineService.ACTION_CANCEL_JOB
                                 }
-                                val sb = StringBuilder()
-                                rel.forEachIndexed { i, c ->
-                                    sb.append("${i + 1}\n${fmt(c.startUs)} --> ${fmt(c.endUs)}\n${c.word}\n\n")
-                                }
-                                val outDir = File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS), "DigiClipsPro").apply { mkdirs() }
-                                val f = File(outDir, "Clip_${item.candidate.index}_${System.currentTimeMillis()}.srt")
-                                f.writeText(sb.toString())
-                                "Exported .SRT: ${f.name}"
+                                context.startService(cancelIntent)
+                                screen = Screen.HOME
                             }
-                        },
-                        onEditInStudio = { item ->
-                            editorState = item.candidate.editorState
-                            editorStatus = ""
-                            screen = Screen.EDITOR
-                        },
-                        onOpenHistory = {
-                            historyRuns = historyRepo.loadAll()
-                            screen = Screen.HISTORY
-                        },
-                        onBackHome = { screen = Screen.HOME }
-                    )
-                    Screen.EDITOR -> ClipStudioEditorScreen(
-                        initialState = editorState,
-                        cues = cues,
-                        isExporting = isExporting,
-                        isTranscribing = isTranscribing,
-                        statusMessage = editorStatus,
-                        onTranscribe = { state ->
-                            if (!verifyRequiredModels()) return@ClipStudioEditorScreen
-                            scope.launch {
-                                isTranscribing = true
-                                editorStatus = "Running Silero VAD + Whisper..."
-                                val result = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        val dir = storage.modelsDir
-                                        val transcriber = SherpaTranscriber(
-                                            vadModelPath = File(dir, "silero_vad.onnx").absolutePath,
-                                            whisperEncoderPath = File(dir, "tiny-encoder.int8.onnx").absolutePath,
-                                            whisperDecoderPath = File(dir, "tiny-decoder.int8.onnx").absolutePath,
-                                            whisperTokensPath = File(dir, "tiny-tokens.txt").absolutePath
-                                        )
-                                        val pcm = AudioDecoder.decodeTo16kMonoFloat(
-                                            context, Uri.parse(state.sourceUriString), state.startMs, state.endMs
-                                        )
-                                        val localCues = transcriber.transcribeToWordCues(pcm, state.captionLanguage.whisperCode)
-                                        // Decoder output starts at t=0 for the trimmed PCM window;
-                                        // editor/player timelines remain absolute source timestamps.
-                                        val sourceOffsetUs = state.startMs * 1000L
-                                        localCues.map { cue ->
-                                            cue.copy(startUs = cue.startUs + sourceOffsetUs, endUs = cue.endUs + sourceOffsetUs)
+                        )
+                        Screen.RESULTS -> ResultsScreen(
+                            clips = renderedClips,
+                            onSaveToGallery = { item ->
+                                val f = item.renderedFilePath?.let { File(it) }
+                                if (f != null && f.isFile && f.exists() && f.length() > 0L) {
+                                    clipper.saveExistingFileToMovies(f)
+                                } else {
+                                    "Rendered clip is missing or empty. Export it again before saving."
+                                }
+                            },
+                            onExportSrt = { item ->
+                                val rel = CueClipper.clipCuesToWindow(cues, item.candidate.editorState.startMs, item.candidate.editorState.endMs)
+                                if (rel.isEmpty()) {
+                                    "No captions to export."
+                                } else {
+                                    fun fmt(us: Long): String {
+                                        val ms = us / 1000L
+                                        val h = ms / 3600000L
+                                        val m = (ms % 3600000L) / 60000L
+                                        val s = (ms % 60000L) / 1000L
+                                        val r = ms % 1000L
+                                        return "%02d:%02d:%02d,%03d".format(h, m, s, r)
+                                    }
+                                    val sb = StringBuilder()
+                                    rel.forEachIndexed { i, c ->
+                                        sb.append("${i + 1}\n${fmt(c.startUs)} --> ${fmt(c.endUs)}\n${c.word}\n\n")
+                                    }
+                                    val outDir = File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS), "DigiClipsPro").apply { mkdirs() }
+                                    val f = File(outDir, "Clip_${item.candidate.index}_${System.currentTimeMillis()}.srt")
+                                    f.writeText(sb.toString())
+                                    "Exported .SRT: ${f.name}"
+                                }
+                            },
+                            onEditInStudio = { item ->
+                                editorState = item.candidate.editorState
+                                editorStatus = ""
+                                screen = Screen.EDITOR
+                            },
+                            onOpenHistory = {
+                                historyRuns = historyRepo.loadAll()
+                                screen = Screen.HISTORY
+                            },
+                            onBackHome = { screen = Screen.HOME }
+                        )
+                        Screen.EDITOR -> ClipStudioEditorScreen(
+                            initialState = editorState,
+                            cues = cues,
+                            isExporting = isExporting,
+                            isTranscribing = isTranscribing,
+                            statusMessage = editorStatus,
+                            onTranscribe = { state ->
+                                if (!verifyRequiredModels()) return@ClipStudioEditorScreen
+                                scope.launch {
+                                    isTranscribing = true
+                                    editorStatus = "Running Silero VAD + Whisper..."
+                                    val result = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val dir = storage.modelsDir
+                                            val prefix = when {
+                                                File(dir, "small-encoder.int8.onnx").exists() &&
+                                                    File(dir, "small-decoder.int8.onnx").exists() &&
+                                                    File(dir, "small-tokens.txt").exists() -> "small"
+                                                File(dir, "base-encoder.int8.onnx").exists() &&
+                                                    File(dir, "base-decoder.int8.onnx").exists() &&
+                                                    File(dir, "base-tokens.txt").exists() -> "base"
+                                                else -> "tiny"
+                                            }
+                                            val transcriber = SherpaTranscriber(
+                                                vadModelPath = File(dir, "silero_vad.onnx").absolutePath,
+                                                whisperEncoderPath = File(dir, "$prefix-encoder.int8.onnx").absolutePath,
+                                                whisperDecoderPath = File(dir, "$prefix-decoder.int8.onnx").absolutePath,
+                                                whisperTokensPath = File(dir, "$prefix-tokens.txt").absolutePath
+                                            )
+                                            val pcm = AudioDecoder.decodeTo16kMonoFloat(
+                                                context, Uri.parse(state.sourceUriString), state.startMs, state.endMs
+                                            )
+                                            val localCues = transcriber.transcribeToWordCues(pcm, state.captionLanguage.whisperCode)
+                                            val sourceOffsetUs = state.startMs * 1000L
+                                            localCues.map { cue ->
+                                                cue.copy(startUs = cue.startUs + sourceOffsetUs, endUs = cue.endUs + sourceOffsetUs)
+                                            }
                                         }
                                     }
+                                    isTranscribing = false
+                                    result.onSuccess {
+                                        cues = it
+                                        editorStatus = "Transcribed ${it.size} complete words."
+                                    }.onFailure {
+                                        editorStatus = "Transcribe error: ${it.message}"
+                                    }
                                 }
-                                isTranscribing = false
-                                result.onSuccess {
-                                    cues = it
-                                    editorStatus = "Transcribed ${it.size} complete words."
-                                }.onFailure {
-                                    editorStatus = "Transcribe error: ${it.message}"
+                            },
+                            onExport = { updated, editedCues ->
+                                editorState = updated
+                                cues = editedCues
+                                isExporting = true
+                                editorStatus = "Rendering 9:16 MP4 via Media3 GPU..."
+                                val relCues = CueClipper.clipCuesToWindow(editedCues, updated.startMs, updated.endMs)
+                                clipper.exportToMovies(
+                                    sourceUri = Uri.parse(updated.sourceUriString),
+                                    state = updated,
+                                    cues = relCues,
+                                    onComplete = { savedPath ->
+                                        isExporting = false
+                                        editorStatus = "Saved to $savedPath"
+                                    },
+                                    onError = { err ->
+                                        isExporting = false
+                                        editorStatus = "Export failed: $err"
+                                    }
+                                )
+                            },
+                            onBack = {
+                                if (!isExporting) {
+                                    screen = if (renderedClips.isNotEmpty()) Screen.RESULTS else Screen.HOME
                                 }
                             }
-                        },
-                        onExport = { updated, editedCues ->
-                            editorState = updated
-                            cues = editedCues
-                            isExporting = true
-                            editorStatus = "Rendering 9:16 MP4 via Media3 GPU..."
-                            val relCues = CueClipper.clipCuesToWindow(editedCues, updated.startMs, updated.endMs)
-                            clipper.exportToMovies(
-                                sourceUri = Uri.parse(updated.sourceUriString),
-                                state = updated,
-                                cues = relCues,
-                                onComplete = { savedPath ->
-                                    isExporting = false
-                                    editorStatus = "Saved to $savedPath"
-                                },
-                                onError = { err ->
-                                    isExporting = false
-                                    editorStatus = "Export failed: $err"
-                                }
-                            )
-                        },
-                        onBack = {
-                            if (!isExporting) {
-                                screen = if (renderedClips.isNotEmpty()) Screen.RESULTS else Screen.HOME
-                            }
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }
@@ -358,19 +380,24 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun HomeScreen(
     storage: ModelStorageManager,
+    brandRepo: BrandKitRepository,
     config: GenerationConfig,
     errorText: String,
     onConfigChange: (GenerationConfig) -> Unit,
     isDarkStudio: Boolean,
     onToggleTheme: () -> Unit,
     onOpenModels: () -> Unit,
+    onOpenBrandStudio: () -> Unit,
     onOpenHistory: () -> Unit,
     onPickLocalVideo: (Uri, Long) -> Unit,
     onStartFromUrl: (String) -> Unit
 ) {
+    val sc = StudioTheme.colors
     val context = LocalContext.current
     var videoUrl by remember { mutableStateOf("") }
-    val activeModel = storage.getActiveModelId() ?: "None (Tap Model Manager)"
+    val activeModelId = storage.getActiveModelId()
+    val activeModelName = ModelCatalog.models.firstOrNull { it.id == activeModelId }?.name ?: "None (Tap Model Manager)"
+    val activeBrand = remember(brandRepo) { brandRepo.getActivePreset() }
 
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
@@ -386,16 +413,17 @@ fun HomeScreen(
 
     Scaffold(
         modifier = Modifier.fillMaxSize().safeDrawingPadding(),
-        containerColor = Color(0xFFF8FAFC),
+        containerColor = sc.bg,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = sc.surface, titleContentColor = sc.textPrimary),
                 title = { Text("DigiClips Pro", fontWeight = FontWeight.Bold) },
                 actions = {
                     TextButton(onClick = onToggleTheme) {
-                        Text(if (isDarkStudio) "Light" else "Dark", fontWeight = FontWeight.SemiBold)
+                        Text(if (isDarkStudio) "Light" else "Dark", color = sc.textSecondary, fontWeight = FontWeight.SemiBold)
                     }
                     TextButton(onClick = onOpenHistory) {
-                        Text("History", fontWeight = FontWeight.Bold, color = Color(0xFF4F46E5))
+                        Text("History", fontWeight = FontWeight.Bold, color = sc.accent)
                     }
                 }
             )
@@ -413,7 +441,7 @@ fun HomeScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        Brush.horizontalGradient(listOf(Color(0xFF4F46E5), Color(0xFF7C3AED))),
+                        Brush.horizontalGradient(listOf(Color(0xFF4F46E5), Color(0xFF7C3AED), Color(0xFF2563EB))),
                         RoundedCornerShape(18.dp)
                     )
                     .padding(16.dp)
@@ -421,21 +449,21 @@ fun HomeScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("ON-DEVICE VIRAL STUDIO", color = Color(0xFFE0E7FF), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                     Text("Turn Long Videos into Viral Shorts", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("100% Local AI • Silero VAD + Whisper + Qwen 3", color = Color(0xFFC7D2FE), style = MaterialTheme.typography.bodySmall)
+                    Text("Qwen 2.5 / Gemma 4 · VAD · Whisper · Audio & Visual Signals", color = Color(0xFFC7D2FE), style = MaterialTheme.typography.bodySmall)
                 }
             }
 
             Card(
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                colors = CardDefaults.cardColors(containerColor = sc.surface),
+                border = BorderStroke(1.dp, sc.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("VIDEO SOURCE", style = MaterialTheme.typography.labelSmall, color = Color(0xFF4F46E5), fontWeight = FontWeight.Bold)
+                    Text("VIDEO SOURCE", style = MaterialTheme.typography.labelSmall, color = sc.accent, fontWeight = FontWeight.Bold)
                     Button(
                         onClick = { videoPicker.launch("video/*") },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
+                        colors = ButtonDefaults.buttonColors(containerColor = sc.accent),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth().height(48.dp)
                     ) {
@@ -451,30 +479,45 @@ fun HomeScreen(
                 }
             }
 
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("LOCAL AI ENGINE", style = MaterialTheme.typography.labelSmall, color = Color(0xFF4F46E5), fontWeight = FontWeight.Bold)
-                    Text("Active Brain: $activeModel", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                    OutlinedButton(onClick = onOpenModels, modifier = Modifier.fillMaxWidth()) {
-                        Text("AI Model Manager (Qwen 3 / Whisper / Silero VAD)")
+            // AI Brain + Brand Studio Quick Cards
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Card(
+                    onClick = onOpenModels,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = sc.surface),
+                    border = BorderStroke(1.dp, sc.border),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("AI BRAIN", style = MaterialTheme.typography.labelSmall, color = sc.accent, fontWeight = FontWeight.Bold)
+                        Text(activeModelName.substringBefore(" ("), color = sc.textPrimary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text("Qwen 2.5 · Gemma 4 · VAD", color = sc.textSecondary, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                Card(
+                    onClick = onOpenBrandStudio,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = sc.surface),
+                    border = BorderStroke(1.dp, sc.border),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("BRAND STUDIO", style = MaterialTheme.typography.labelSmall, color = sc.accent, fontWeight = FontWeight.Bold)
+                        Text(activeBrand.name, color = sc.textPrimary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text("Logo · Text · Watermark", color = sc.textSecondary, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
 
             Card(
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                colors = CardDefaults.cardColors(containerColor = sc.surface),
+                border = BorderStroke(1.dp, sc.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Dynamic Auto-Captions", fontWeight = FontWeight.Bold)
+                        Text("Dynamic Auto-Captions", color = sc.textPrimary, fontWeight = FontWeight.Bold)
                         Switch(checked = config.captionsEnabled, onCheckedChange = { onConfigChange(config.copy(captionsEnabled = it)) })
                     }
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -487,10 +530,10 @@ fun HomeScreen(
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Hook Title Header", fontWeight = FontWeight.Bold)
+                        Text("Hook Title Header", color = sc.textPrimary, fontWeight = FontWeight.Bold)
                         Switch(checked = config.hookEnabled, onCheckedChange = { onConfigChange(config.copy(hookEnabled = it)) })
                     }
-                    Text("Select Caption Style:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Text("Select Caption Style:", color = sc.textPrimary, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
                             Triple("Viral Yellow", "VIRAL MOMENT", 0xFFFACC15L),
@@ -502,14 +545,14 @@ fun HomeScreen(
                             val sel = config.activeWordColorHex == hex
                             Card(
                                 onClick = { onConfigChange(config.copy(activeWordColorHex = hex)) },
-                                border = BorderStroke(if (sel) 2.dp else 1.dp, if (sel) Color(0xFF4F46E5) else Color(0xFFE2E8F0)),
-                                colors = CardDefaults.cardColors(containerColor = if (sel) Color(0xFFEDE9FE) else Color(0xFFF8FAFC))
+                                border = BorderStroke(if (sel) 2.dp else 1.dp, if (sel) sc.accent else sc.border),
+                                colors = CardDefaults.cardColors(containerColor = if (sel) sc.accentSoft else sc.surfaceElevated)
                             ) {
                                 Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Box(Modifier.background(Color(0xFF0F172A), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 4.dp)) {
                                         Text(sample, color = Color(hex), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.ExtraBold)
                                     }
-                                    Text(styleName, style = MaterialTheme.typography.labelSmall)
+                                    Text(styleName, color = sc.textPrimary, style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                         }
@@ -531,13 +574,13 @@ fun HomeScreen(
 
             Card(
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                colors = CardDefaults.cardColors(containerColor = sc.surface),
+                border = BorderStroke(1.dp, sc.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("CLIP OUTPUT", style = MaterialTheme.typography.labelSmall, color = Color(0xFF4F46E5), fontWeight = FontWeight.Bold)
-                    Text("Number of Viral Clips", style = MaterialTheme.typography.titleSmall)
+                    Text("CLIP OUTPUT", style = MaterialTheme.typography.labelSmall, color = sc.accent, fontWeight = FontWeight.Bold)
+                    Text("Number of Viral Clips", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         (1..5).forEach { n ->
                             FilterChip(
@@ -549,7 +592,7 @@ fun HomeScreen(
                         }
                     }
 
-                    Text("Clip Length (Per Clip)", style = MaterialTheme.typography.titleSmall)
+                    Text("Clip Length (Per Clip)", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(20, 30, 40, 60).forEach { sec ->
                             FilterChip(
@@ -561,7 +604,7 @@ fun HomeScreen(
                         }
                     }
 
-                    Text("Output Format & Quality", style = MaterialTheme.typography.titleSmall)
+                    Text("Output Format & Quality", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = config.isVertical916,
@@ -597,7 +640,7 @@ fun HomeScreen(
                         videoPicker.launch("video/*")
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
+                colors = ButtonDefaults.buttonColors(containerColor = sc.accent),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().height(54.dp)
             ) {
@@ -605,7 +648,7 @@ fun HomeScreen(
             }
 
             if (errorText.isNotBlank()) {
-                Text(errorText, style = MaterialTheme.typography.bodySmall, color = Color(0xFFDC2626))
+                Text(errorText, style = MaterialTheme.typography.bodySmall, color = sc.danger)
             }
         }
     }

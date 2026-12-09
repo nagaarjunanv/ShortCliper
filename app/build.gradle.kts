@@ -14,7 +14,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 28
-        versionName = "20.1.7-ai-fast-exact"
+        versionName = "21.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

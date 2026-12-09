@@ -1,16 +1,19 @@
 package com.digiclips.pro.ui
 
-import android.graphics.Typeface
+import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.RenderEffect
 import android.graphics.Shader
-import android.view.LayoutInflater
-import android.os.Build
+import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
+import android.view.LayoutInflater
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -22,15 +25,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -49,7 +63,9 @@ import com.digiclips.pro.ai.CaptionCueTiming
 import com.digiclips.pro.editor.*
 import com.digiclips.pro.video.WordCue
 import kotlinx.coroutines.delay
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 @Composable
 fun ClipStudioEditorScreen(
@@ -62,16 +78,33 @@ fun ClipStudioEditorScreen(
     onExport: (ClipEditorState, List<WordCue>) -> Unit,
     onBack: () -> Unit
 ) {
+    val sc = StudioTheme.colors
     val context = LocalContext.current
-    // A different selected clip can reuse the same source URI but have different trim bounds.
-    // Key editor state to the complete incoming clip state, not only the URI.
+    val brandRepo = remember { BrandKitRepository(context) }
+    var brandPresets by remember { mutableStateOf(brandRepo.loadAllPresets()) }
+
     var state by remember(initialState) { mutableStateOf(initialState) }
     var editableCues by remember(cues) { mutableStateOf(cues) }
     var paragraphText by remember(cues) { mutableStateOf(cues.joinToString(" ") { it.word }) }
     var isParagraphMode by remember { mutableStateOf(true) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var showGamingDialog by remember { mutableStateOf(false) }
-    val tabs = listOf("Trim & Speed", "Layout", "Hook Banner", "Captions", "Overlays", "Filters")
+    val tabs = listOf("Trim & Speed", "Keyframes", "Layout", "Hook", "Captions", "Brand", "Filters & FX")
+
+    val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            state = state.copy(brandLogoUriString = uri.toString())
+        }
+    }
+    val logoBitmap = remember(state.brandLogoUriString) {
+        if (state.brandLogoUriString.isBlank()) null
+        else runCatching {
+            context.contentResolver.openInputStream(Uri.parse(state.brandLogoUriString))?.use {
+                BitmapFactory.decodeStream(it)?.asImageBitmap()
+            }
+        }.getOrNull()
+    }
 
     val captionFontFamily = remember(state.captionFont) {
         runCatching { FontFamily(Typeface.createFromAsset(context.assets, state.captionFont.assetFile)) }
@@ -92,12 +125,8 @@ fun ClipStudioEditorScreen(
             }
         }
     }
-    // A second synchronized decoder is used only as the blurred canvas layer.
     val blurBgPlayer = remember(state.sourceUriString) {
         ExoPlayer.Builder(context).build().apply {
-            // This player is a visual-only duplicate (blur background / secondary
-            // gameplay panel). The foreground player is the sole audio source.
-            // Muting before prepare/play prevents doubled audio and echo in preview.
             volume = 0f
             if (state.sourceUriString.isNotBlank()) {
                 setMediaItem(MediaItem.fromUri(Uri.parse(state.sourceUriString)))
@@ -120,13 +149,12 @@ fun ClipStudioEditorScreen(
     LaunchedEffect(exoPlayer, blurBgPlayer, state.startMs, state.endMs, state.playbackSpeed, state.layoutMode) {
         exoPlayer.setPlaybackSpeed(state.playbackSpeed)
         blurBgPlayer.setPlaybackSpeed(state.playbackSpeed)
-        // Reassert the invariant whenever editor playback state changes: only the
-        // primary source player may contribute audio to the preview mix.
         blurBgPlayer.volume = 0f
         while (true) {
             currentPosMs = exoPlayer.currentPosition
             val needsSecondPreview = state.layoutMode == CanvasLayoutMode.BLUR_BG ||
-                state.layoutMode == CanvasLayoutMode.GAMING_SPLIT
+                state.layoutMode == CanvasLayoutMode.GAMING_SPLIT ||
+                state.layoutMode == CanvasLayoutMode.DUAL_PIP
             if (currentPosMs >= state.endMs || currentPosMs < state.startMs) {
                 exoPlayer.seekTo(state.startMs)
                 blurBgPlayer.seekTo(state.startMs)
@@ -135,7 +163,7 @@ fun ClipStudioEditorScreen(
             }
             if (!needsSecondPreview || !exoPlayer.playWhenReady) blurBgPlayer.pause()
             else blurBgPlayer.play()
-            delay(120L)
+            delay(60L)
         }
     }
 
@@ -163,28 +191,57 @@ fun ClipStudioEditorScreen(
         )
     }
 
+    // Compute live motion keyframe transform for preview parity
+    val relClipMs = (currentPosMs - state.startMs).coerceAtLeast(0L).toFloat()
+    val activeKf = state.motionKeyframes.lastOrNull {
+        relClipMs >= it.timeMs && relClipMs <= it.timeMs + it.durationMs.coerceAtLeast(1L)
+    }
+    var kfScale = 1f
+    var kfTx = 0f
+    var kfTy = 0f
+    if (activeKf != null) {
+        val dur = activeKf.durationMs.coerceAtLeast(1L).toFloat()
+        val p = ((relClipMs - activeKf.timeMs) / dur).coerceIn(0f, 1f)
+        when (activeKf.type) {
+            MotionKeyframeType.PUNCH_IN -> kfScale = 1f + activeKf.strength.coerceIn(0.02f, 0.22f) * (1f - p) * (1f - p)
+            MotionKeyframeType.ZOOM_OUT -> {
+                val amt = activeKf.strength.coerceIn(0.02f, 0.22f)
+                kfScale = (1f + amt) - amt * p
+            }
+            MotionKeyframeType.SHAKE -> {
+                val decay = 1f - p
+                val phase = (relClipMs - activeKf.timeMs) * 0.075f
+                val amp = activeKf.strength.coerceIn(0.002f, 0.02f) * 320f * decay
+                kfScale = 1.035f
+                kfTx = sin(phase.toDouble()).toFloat() * amp
+                kfTy = cos(phase.toDouble() * 1.3).toFloat() * amp
+            }
+        }
+    }
+
     val previewW = 132.dp
     val previewH = 220.dp
 
     Scaffold(
         modifier = Modifier.fillMaxSize().safeDrawingPadding(),
-        containerColor = Color(0xFFF8FAFC),
+        containerColor = sc.bg,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = sc.surface, titleContentColor = sc.textPrimary),
                 title = { Text("Clip Studio Editor", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack, enabled = !isExporting) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = sc.textPrimary)
                     }
                 },
                 actions = {
                     Button(
                         onClick = { onExport(state, editableCues) },
                         enabled = !isExporting && state.sourceUriString.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
+                        colors = ButtonDefaults.buttonColors(containerColor = sc.accent),
                         modifier = Modifier.padding(end = 8.dp)
                     ) {
-                        Text(if (isExporting) "Exporting..." else "Save & Export")
+                        Text(if (isExporting) "Exporting..." else "Save & Export", fontWeight = FontWeight.Bold)
                     }
                 }
             )
@@ -195,14 +252,14 @@ fun ClipStudioEditorScreen(
                 Text(
                     text = statusMessage,
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color(0xFF4F46E5),
+                    color = sc.accent,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                 )
             }
 
             // 9:16 Live Preview
             Box(
-                modifier = Modifier.fillMaxWidth().height(232.dp).background(Color(0xFF0F172A)),
+                modifier = Modifier.fillMaxWidth().height(232.dp).background(Color(0xFF060911)),
                 contentAlignment = Alignment.Center
             ) {
                 val previewBg = when (state.layoutMode) {
@@ -216,98 +273,152 @@ fun ClipStudioEditorScreen(
                         .height(previewH)
                         .clip(RoundedCornerShape(12.dp))
                         .background(previewBg)
-                        .border(1.dp, Color(0xFF64748B), RoundedCornerShape(12.dp))
+                        .border(1.dp, Color(0xFF475569), RoundedCornerShape(12.dp))
                 ) {
                     val boxW = constraints.maxWidth.toFloat()
                     val boxH = constraints.maxHeight.toFloat()
 
-                    if (state.sourceUriString.isNotBlank()) {
-                        if (state.layoutMode == CanvasLayoutMode.GAMING_SPLIT) {
-                            Column(Modifier.fillMaxSize()) {
-                                AndroidView(
-                                    factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
-                                        player = blurBgPlayer
-                                        useController = false
-                                        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    } },
-                                    update = { view ->
-                                        if (view.player !== blurBgPlayer) view.player = blurBgPlayer
-                                        view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    },
-                                    modifier = Modifier.fillMaxWidth().weight(state.gamingTopSplitRatio.coerceIn(0.25f, 0.55f))
-                                )
-                                AndroidView(
-                                    factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
-                                        player = exoPlayer
-                                        useController = false
-                                        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    } },
-                                    update = { view ->
-                                        if (view.player !== exoPlayer) view.player = exoPlayer
-                                        view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    },
-                                    modifier = Modifier.fillMaxWidth().weight(1f - state.gamingTopSplitRatio.coerceIn(0.25f, 0.55f))
-                                )
+                    // Video Layer with Live Motion Keyframes
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = kfScale
+                                scaleY = kfScale
+                                translationX = kfTx
+                                translationY = kfTy
                             }
-                        } else if (state.layoutMode == CanvasLayoutMode.BLUR_BG) {
-                            // Full-bleed same-clip background, blurred; sharp original is
-                            // composited above it in FIT mode so it stays fully visible.
-                            AndroidView(
-                                factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
-                                    player = blurBgPlayer
-                                    useController = false
-                                    resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-                                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                                } },
-                                update = { view ->
-                                    if (view.player !== blurBgPlayer) view.player = blurBgPlayer
-                                    view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                        if (state.blurRadius <= 0f) {
-                                            view.videoSurfaceView?.setRenderEffect(null)
-                                        } else {
-                                            val radiusPx = state.blurRadius.coerceIn(0f, 25f) * 1.7f
-                                            view.videoSurfaceView?.setRenderEffect(
-                                                RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)
-                                            )
-                                        }
+                    ) {
+                        if (state.sourceUriString.isNotBlank()) {
+                            when (state.layoutMode) {
+                                CanvasLayoutMode.GAMING_SPLIT -> {
+                                    Column(Modifier.fillMaxSize()) {
+                                        AndroidView(
+                                            factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
+                                                player = blurBgPlayer
+                                                useController = false
+                                                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                            } },
+                                            update = { view ->
+                                                if (view.player !== blurBgPlayer) view.player = blurBgPlayer
+                                                view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                            },
+                                            modifier = Modifier.fillMaxWidth().weight(state.gamingTopSplitRatio.coerceIn(0.25f, 0.55f))
+                                        )
+                                        AndroidView(
+                                            factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
+                                                player = exoPlayer
+                                                useController = false
+                                                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                            } },
+                                            update = { view ->
+                                                if (view.player !== exoPlayer) view.player = exoPlayer
+                                                view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                            },
+                                            modifier = Modifier.fillMaxWidth().weight(1f - state.gamingTopSplitRatio.coerceIn(0.25f, 0.55f))
+                                        )
                                     }
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            AndroidView(
-                                factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
-                                    player = exoPlayer
-                                    useController = false
-                                    resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-                                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                                } },
-                                update = { view ->
-                                    if (view.player !== exoPlayer) view.player = exoPlayer
-                                    view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) view.videoSurfaceView?.setRenderEffect(null)
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            AndroidView(
-                                factory = { ctx -> PlayerView(ctx).apply {
-                                    player = exoPlayer
-                                    useController = false
-                                    resizeMode = if (state.layoutMode == CanvasLayoutMode.FULL_CROP || state.layoutMode == CanvasLayoutMode.FACE_TRACK) {
-                                        androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    } else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                } },
-                                update = { view ->
-                                    if (view.player !== exoPlayer) view.player = exoPlayer
-                                    view.resizeMode = if (state.layoutMode == CanvasLayoutMode.FULL_CROP || state.layoutMode == CanvasLayoutMode.FACE_TRACK) {
-                                        androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    } else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
+                                }
+                                CanvasLayoutMode.BLUR_BG -> {
+                                    AndroidView(
+                                        factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
+                                            player = blurBgPlayer
+                                            useController = false
+                                            resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                        } },
+                                        update = { view ->
+                                            if (view.player !== blurBgPlayer) view.player = blurBgPlayer
+                                            view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                                if (state.blurRadius <= 0f) {
+                                                    view.videoSurfaceView?.setRenderEffect(null)
+                                                } else {
+                                                    val radiusPx = state.blurRadius.coerceIn(0f, 25f) * 1.7f
+                                                    view.videoSurfaceView?.setRenderEffect(
+                                                        RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    AndroidView(
+                                        factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
+                                            player = exoPlayer
+                                            useController = false
+                                            resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                        } },
+                                        update = { view ->
+                                            if (view.player !== exoPlayer) view.player = exoPlayer
+                                            view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) view.videoSurfaceView?.setRenderEffect(null)
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                                CanvasLayoutMode.DUAL_PIP -> {
+                                    AndroidView(
+                                        factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
+                                            player = exoPlayer
+                                            useController = false
+                                            resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                        } },
+                                        update = { view ->
+                                            if (view.player !== exoPlayer) view.player = exoPlayer
+                                            view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    val pipAlign = when (state.pipCorner) {
+                                        FacecamCorner.TOP_LEFT -> Alignment.TopStart
+                                        FacecamCorner.TOP_RIGHT -> Alignment.TopEnd
+                                        FacecamCorner.BOTTOM_LEFT -> Alignment.BottomStart
+                                        FacecamCorner.BOTTOM_RIGHT -> Alignment.BottomEnd
+                                    }
+                                    val pipW = (132f * state.pipScale.coerceIn(0.22f, 0.46f)).dp
+                                    Box(
+                                        modifier = Modifier
+                                            .align(pipAlign)
+                                            .padding(8.dp)
+                                            .width(pipW)
+                                            .aspectRatio(0.85f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .border(1.5.dp, Color(0xFF818CF8), RoundedCornerShape(10.dp))
+                                    ) {
+                                        AndroidView(
+                                            factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
+                                                player = blurBgPlayer
+                                                useController = false
+                                                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                            } },
+                                            update = { view ->
+                                                if (view.player !== blurBgPlayer) view.player = blurBgPlayer
+                                                view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                            },
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                                else -> {
+                                    val isZoom = state.layoutMode == CanvasLayoutMode.FULL_CROP || state.layoutMode == CanvasLayoutMode.FACE_TRACK
+                                    AndroidView(
+                                        factory = { ctx -> PlayerView(ctx).apply {
+                                            player = exoPlayer
+                                            useController = false
+                                            resizeMode = if (isZoom) androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                        } },
+                                        update = { view ->
+                                            if (view.player !== exoPlayer) view.player = exoPlayer
+                                            view.resizeMode = if (isZoom) androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -321,6 +432,55 @@ fun ClipStudioEditorScreen(
                     }
                     if (filterTint != Color.Transparent) {
                         Box(Modifier.fillMaxSize().background(filterTint))
+                    }
+
+                    // Watermark Preview
+                    if (state.watermarkMode == WatermarkMode.TILED && state.watermarkText.isNotBlank()) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().rotate(-25f).alpha(state.watermarkOpacity),
+                            verticalArrangement = Arrangement.SpaceEvenly,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            repeat(4) { Text(state.watermarkText, color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold) }
+                        }
+                    } else if (state.watermarkMode == WatermarkMode.CORNER && state.watermarkText.isNotBlank()) {
+                        Text(
+                            state.watermarkText,
+                            color = Color.White,
+                            fontSize = 7.sp,
+                            modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).alpha(state.watermarkOpacity)
+                        )
+                    }
+
+                    // Brand Logo Preview
+                    if (logoBitmap != null) {
+                        val align = when (state.brandLogoCorner) {
+                            FacecamCorner.TOP_LEFT -> Alignment.TopStart
+                            FacecamCorner.TOP_RIGHT -> Alignment.TopEnd
+                            FacecamCorner.BOTTOM_LEFT -> Alignment.BottomStart
+                            FacecamCorner.BOTTOM_RIGHT -> Alignment.BottomEnd
+                        }
+                        Image(
+                            bitmap = logoBitmap,
+                            contentDescription = "Brand Logo",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .align(align)
+                                .padding(6.dp)
+                                .size((22 * state.brandLogoScale).dp)
+                                .alpha(state.brandLogoOpacity)
+                        )
+                    }
+
+                    // Brand Text Preview
+                    if (state.brandText.isNotBlank()) {
+                        Text(
+                            state.brandText,
+                            color = Color(state.brandTextColorHex),
+                            fontSize = 7.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = (maxHeight * state.brandTextPosY.coerceIn(0.06f, 0.92f)))
+                        )
                     }
 
                     if (state.hookBannerEnabled && state.hookText.isNotBlank()) {
@@ -390,14 +550,13 @@ fun ClipStudioEditorScreen(
 
                     if (state.captionsEnabled && editableCues.isNotEmpty()) {
                         val activeIdx = CaptionCueTiming.activeIndex(editableCues, currentPosMs * 1000L)
-                        // Empty during pauses and before/after speech. Never default to word 0.
                         if (activeIdx >= 0) {
                             val sliceStart = CaptionCueTiming.visibleStartIndex(
                                 editableCues,
                                 activeIdx,
                                 oneByOne = state.captionAnimation == CaptionAnimation.ONE_BY_ONE
                             )
-                            val sliceEnd = activeIdx + 1 // do not show words that have not started
+                            val sliceEnd = activeIdx + 1
                             val captionAnnotated = buildAnnotatedString {
                                 for (i in sliceStart until sliceEnd) {
                                     val w = if (state.forceUppercase) editableCues[i].word.uppercase() else editableCues[i].word
@@ -413,7 +572,7 @@ fun ClipStudioEditorScreen(
                                 fontSize = (10f * state.captionScale).sp,
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
-                                    .padding(top = maxHeight * state.captionPosY.coerceIn(0.14f, 0.82f), start = 4.dp, end = 4.dp)
+                                    .padding(top = maxHeight * state.captionPosY.coerceIn(0.14f, 0.85f), start = 4.dp, end = 4.dp)
                                     .then(if (state.showCaptionBackground) Modifier.background(Color(state.captionBgColorHex), RoundedCornerShape(5.dp)) else Modifier)
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
@@ -422,11 +581,11 @@ fun ClipStudioEditorScreen(
                 }
             }
 
-            // Transport Bar with Play/Pause, -0.5s/+0.5s, and [In] / [Out] Playhead Trim buttons
+            // Transport Bar
             val relSec = ((currentPosMs - state.startMs).coerceAtLeast(0L)) / 1000f
             val clipLenSec = ((state.endMs - state.startMs).coerceAtLeast(0L)) / 1000f
             Row(
-                modifier = Modifier.fillMaxWidth().background(Color(0xFF1E293B)).padding(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().background(Color(0xFF111827)).padding(horizontal = 8.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -452,12 +611,12 @@ fun ClipStudioEditorScreen(
                 }
             }
 
-            // Visual Green Waveform + Orange Word-Block Timeline Scrubber
+            // Waveform + Word Cues + Motion Keyframe Markers
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
-                    .background(Color(0xFF0F172A))
+                    .height(46.dp)
+                    .background(Color(0xFF090D16))
                     .pointerInput(state.startMs, state.endMs) {
                         detectDragGestures { change, _ ->
                             change.consume()
@@ -473,35 +632,43 @@ fun ClipStudioEditorScreen(
                 val barCount = 64
                 val barW = w / barCount
                 for (i in 0 until barCount) {
-                    val amp = 0.25f + 0.65f * kotlin.math.abs(kotlin.math.sin(i * 0.65f + 0.3f))
-                    val bh = (h * 0.48f) * amp
+                    val amp = 0.25f + 0.65f * kotlin.math.abs(sin(i * 0.65f + 0.3f))
+                    val bh = (h * 0.44f) * amp
                     drawLine(
                         color = Color(0xFF34D399),
-                        start = Offset(i * barW + barW / 2f, h * 0.28f - bh / 2f),
-                        end = Offset(i * barW + barW / 2f, h * 0.28f + bh / 2f),
+                        start = Offset(i * barW + barW / 2f, h * 0.26f - bh / 2f),
+                        end = Offset(i * barW + barW / 2f, h * 0.26f + bh / 2f),
                         strokeWidth = 2.5f
                     )
                 }
-                // Orange synced word cue blocks
-                val spanUs = ((state.endMs - state.startMs).coerceAtLeast(1000L)) * 1000L
+                val spanMs = (state.endMs - state.startMs).coerceAtLeast(1000L)
+                val spanUs = spanMs * 1000L
                 val startUs = state.startMs * 1000L
-                editableCues.filter { it.startUs in startUs..(state.endMs * 1000L) }.take(40).forEach { c ->
-                    val x0 = ((c.startUs - startUs).toFloat() / spanUs) * w
-                    val bw = (((c.endUs - c.startUs).toFloat() / spanUs) * w).coerceAtLeast(8f)
+                editableCues.filter { it.startUs in startUs..(state.endMs * 1000L) }.take(40).forEach { cue ->
+                    val x0 = ((cue.startUs - startUs).toFloat() / spanUs) * w
+                    val bw = (((cue.endUs - cue.startUs).toFloat() / spanUs) * w).coerceAtLeast(8f)
                     drawRoundRect(
                         color = Color(0xFFF59E0B),
-                        topLeft = Offset(x0, h * 0.60f),
-                        size = Size(bw.coerceAtMost(w - x0), h * 0.28f),
+                        topLeft = Offset(x0, h * 0.56f),
+                        size = Size(bw.coerceAtMost(w - x0), h * 0.22f),
                         cornerRadius = CornerRadius(4f, 4f)
                     )
                 }
-                // Live Playhead
-                val playFrac = ((currentPosMs - state.startMs).toFloat() / (state.endMs - state.startMs).coerceAtLeast(1L)).coerceIn(0f, 1f)
+                // Keyframe markers at bottom
+                state.motionKeyframes.forEach { kf ->
+                    val kx = ((kf.timeMs.toFloat() / spanMs.toFloat()).coerceIn(0f, 1f)) * w
+                    drawCircle(color = Color(0xFFA78BFA), radius = 5.5f, center = Offset(kx, h * 0.88f))
+                }
+                val playFrac = ((currentPosMs - state.startMs).toFloat() / spanMs).coerceIn(0f, 1f)
                 val px = playFrac * w
                 drawLine(color = Color.White, start = Offset(px, 0f), end = Offset(px, h), strokeWidth = 3f)
             }
 
-            ScrollableTabRow(selectedTabIndex = selectedTab) {
+            ScrollableTabRow(
+                selectedTabIndex = selectedTab,
+                containerColor = sc.surface,
+                contentColor = sc.accent
+            ) {
                 tabs.forEachIndexed { index, title ->
                     Tab(selected = selectedTab == index, onClick = { selectedTab = index }, text = { Text(title) })
                 }
@@ -512,16 +679,13 @@ fun ClipStudioEditorScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 when (selectedTab) {
-                    0 -> { // Trim & Speed (locked to clip range + Quick Duration Presets)
+                    0 -> { // Trim & Speed
                         val minF = state.windowMinMs.toFloat()
                         val maxF = state.windowMaxMs.toFloat().coerceAtLeast(minF + 1000f)
-                        Text("Active Range: ${"%.1f".format((state.startMs - state.windowMinMs) / 1000f)}s - ${"%.1f".format((state.endMs - state.windowMinMs) / 1000f)}s (${"%.1f".format(clipLenSec)}s)", fontWeight = FontWeight.SemiBold)
-                        if (state.motionKeyframes.isNotEmpty()) {
-                            Text("Auto motion keyframes: ${state.motionKeyframes.size} · punch-in / shake cues are applied on export", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
-                        }
+                        Text("Active Range: ${"%.1f".format((state.startMs - state.windowMinMs) / 1000f)}s - ${"%.1f".format((state.endMs - state.windowMinMs) / 1000f)}s (${"%.1f".format(clipLenSec)}s)", color = sc.textPrimary, fontWeight = FontWeight.SemiBold)
                         state.hookMarkerMs?.let { hookMs ->
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("AI hook marker: ${"%.1f".format(hookMs / 1000f)}s", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                                Text("AI hook marker: ${"%.1f".format(hookMs / 1000f)}s", style = MaterialTheme.typography.bodySmall, color = sc.accent)
                                 TextButton(onClick = {
                                     val target = hookMs.coerceIn(state.startMs, state.endMs)
                                     currentPosMs = target
@@ -548,7 +712,7 @@ fun ClipStudioEditorScreen(
                             },
                             valueRange = minF..maxF
                         )
-                        Text("Quick Duration Presets", style = MaterialTheme.typography.titleSmall)
+                        Text("Quick Duration Presets", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(5, 10, 15, 20, 0).forEach { sec ->
                                 val label = if (sec == 0) "Full" else "${sec}s"
@@ -559,18 +723,75 @@ fun ClipStudioEditorScreen(
                                     },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                     modifier = Modifier.weight(1f)
-                                ) { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                ) { Text(label, fontSize = 11.sp) }
                             }
                         }
-                        Text("Playback Tempo / Speed", style = MaterialTheme.typography.titleSmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(0.75f, 1.0f, 1.25f, 1.5f).forEach { spd ->
+                        Text("Playback Tempo / Speed", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
                                 FilterChip(selected = state.playbackSpeed == spd, onClick = { state = state.copy(playbackSpeed = spd) }, label = { Text("${spd}x") })
                             }
                         }
                     }
-                    1 -> { // Layout
-                        Text("9:16 Canvas Layout Mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    1 -> { // Motion Keyframes (Interactive + Live Preview Parity)
+                        val atMs = (currentPosMs - state.startMs).coerceAtLeast(0L)
+                        Text("Motion Keyframes (Live Preview + Export)", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text("Add camera motion at playhead (${"%.1f".format(atMs / 1000f)}s):", color = sc.textSecondary, style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            MotionKeyframeType.entries.forEach { kfType ->
+                                Button(
+                                    onClick = {
+                                        val newKf = MotionKeyframe(
+                                            timeMs = atMs,
+                                            durationMs = if (kfType == MotionKeyframeType.SHAKE) 420L else 700L,
+                                            type = kfType,
+                                            strength = if (kfType == MotionKeyframeType.SHAKE) 0.014f else 0.12f
+                                        )
+                                        state = state.copy(motionKeyframes = (state.motionKeyframes + newKf).sortedBy { it.timeMs })
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = sc.accent),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(kfType.label, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                        if (state.motionKeyframes.isEmpty()) {
+                            Text("No keyframes yet. Tap a button above to add one at the playhead.", color = sc.textSecondary, style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            state.motionKeyframes.forEachIndexed { idx, kf ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(sc.surfaceElevated)
+                                        .clickable {
+                                            val target = (state.startMs + kf.timeMs).coerceIn(state.startMs, state.endMs)
+                                            exoPlayer.seekTo(target)
+                                            blurBgPlayer.seekTo(target)
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column {
+                                        Text("${kf.type.label} @ ${"%.1f".format(kf.timeMs / 1000f)}s", color = sc.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                        Text("Duration: ${kf.durationMs}ms · Strength: ${"%.2f".format(kf.strength)}", color = sc.textSecondary, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    IconButton(onClick = {
+                                        state = state.copy(motionKeyframes = state.motionKeyframes.filterIndexed { i, _ -> i != idx })
+                                    }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Remove keyframe", tint = sc.danger, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    2 -> { // Layout (7 Editing Modes)
+                        Text("Canvas Editing Modes (7 Modes)", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CanvasLayoutMode.entries.forEach { mode ->
                                 FilterChip(
@@ -584,134 +805,154 @@ fun ClipStudioEditorScreen(
                             }
                         }
                         if (state.layoutMode == CanvasLayoutMode.BLUR_BG) {
-                            Text("Background Blur Intensity: ${state.blurRadius.toInt()}", style = MaterialTheme.typography.titleSmall)
-                            Slider(value = state.blurRadius.coerceIn(0f, 25f), onValueChange = { state = state.copy(blurRadius = it) }, valueRange = 0f..25f)
+                            Text("Background Blur Intensity: ${state.blurRadius.toInt()}", color = sc.textSecondary, style = MaterialTheme.typography.titleSmall)
+                            Slider(value = state.blurRadius, onValueChange = { state = state.copy(blurRadius = it) }, valueRange = 0f..25f)
                         }
                         if (state.layoutMode == CanvasLayoutMode.FILL_BG) {
-                            Text("Top & Bottom Fill Color", style = MaterialTheme.typography.titleSmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                listOf(0xFF000000L, 0xFF0F172AL, 0xFF1E1B4BL, 0xFF7F1D1DL, 0xFF3B0764L, 0xFFFFFFFFL).forEach { hex ->
-                                    Box(
-                                        modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(hex))
-                                            .border(if (state.fillBgColorHex == hex) 3.dp else 1.dp, if (state.fillBgColorHex == hex) Color(0xFF4F46E5) else Color.Gray, CircleShape)
-                                            .clickable { state = state.copy(fillBgColorHex = hex) }
-                                    )
+                            Text("Top & Bottom Fill Color", color = sc.textSecondary, style = MaterialTheme.typography.titleSmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                listOf(0xFF000000L, 0xFF1E1B4BL, 0xFF450A0AL, 0xFF064E3BL, 0xFFF1F5F9L).forEach { hex ->
+                                    Surface(
+                                        onClick = { state = state.copy(fillBgColorHex = hex) },
+                                        shape = CircleShape,
+                                        color = Color(hex),
+                                        border = BorderStroke(if (state.fillBgColorHex == hex) 3.dp else 1.dp, sc.accent),
+                                        modifier = Modifier.size(34.dp)
+                                    ) {}
                                 }
                             }
                         }
                         if (state.layoutMode == CanvasLayoutMode.GAMING_SPLIT) {
-                            OutlinedButton(onClick = { showGamingDialog = true }, modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(onClick = { showGamingDialog = true }) {
                                 Text("Adjust Streamer Cam (${state.facecamCorner.label}) & Split")
                             }
                         }
-                        Text("Export Quality", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        if (state.layoutMode == CanvasLayoutMode.FACE_TRACK) {
+                            Text("Face Track Horizontal Focus: ${(state.faceTrackCenterX * 100).toInt()}%", color = sc.textSecondary, style = MaterialTheme.typography.titleSmall)
+                            Slider(value = state.faceTrackCenterX, onValueChange = { state = state.copy(faceTrackCenterX = it) }, valueRange = 0.15f..0.85f)
+                        }
+                        if (state.layoutMode == CanvasLayoutMode.DUAL_PIP) {
+                            Text("PiP Window Corner", color = sc.textSecondary, style = MaterialTheme.typography.titleSmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FacecamCorner.entries.forEach { corner ->
+                                    FilterChip(
+                                        selected = state.pipCorner == corner,
+                                        onClick = { state = state.copy(pipCorner = corner) },
+                                        label = { Text(corner.label, fontSize = 11.sp) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                            Text("PiP Window Size: ${(state.pipScale * 100).toInt()}%", color = sc.textSecondary, style = MaterialTheme.typography.titleSmall)
+                            Slider(value = state.pipScale, onValueChange = { state = state.copy(pipScale = it) }, valueRange = 0.22f..0.46f)
+                        }
+                        Text("Export Quality", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ExportResolution.entries.forEach { res ->
                                 FilterChip(selected = state.resolution == res, onClick = { state = state.copy(resolution = res) }, label = { Text(res.label) })
                             }
                         }
                     }
-                    2 -> { // Hook Banner + 5 Banner Color Themes
+                    3 -> { // Hook Banner
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Viral Hook Header (Drag in Preview)")
+                            Text("Viral Hook Header (Drag in Preview)", color = sc.textPrimary)
                             Switch(checked = state.hookBannerEnabled, onCheckedChange = { state = state.copy(hookBannerEnabled = it) })
                         }
                         OutlinedTextField(value = state.hookText, onValueChange = { state = state.copy(hookText = it) }, label = { Text("Hook Headline") }, modifier = Modifier.fillMaxWidth())
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Show background behind hook text")
+                            Text("Show background behind hook text", color = sc.textSecondary)
                             Switch(checked = state.showHookBackground, onCheckedChange = { state = state.copy(showHookBackground = it) })
                         }
-                        Text("Banner Color Theme", style = MaterialTheme.typography.titleSmall)
-                        val hookThemes = listOf(
-                            Triple("Dark Slate", 0xFF141414L, 0xFFFACC15L),
-                            Triple("Crimson Alert", 0xFFB91C1CL, 0xFFFFFFFFL),
-                            Triple("Neon Cyber", 0xFF1E1B4BL, 0xFF22D3EEL),
-                            Triple("Golden Sunset", 0xFFD97706L, 0xFF111827L),
-                            Triple("Minimal Black", 0xFF000000L, 0xFFFFFFFFL)
-                        )
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            hookThemes.forEach { (name, bg, fg) ->
-                                FilterChip(
-                                    selected = state.hookBgColorHex == bg && state.hookTextColorHex == fg,
-                                    onClick = { state = state.copy(hookBgColorHex = bg, hookTextColorHex = fg) },
-                                    label = { Text(name) }
-                                )
+                        Text("Banner Color Theme", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                Triple("Dark Gold", 0xFF141414L, 0xFFFACC15L),
+                                Triple("Red White", 0xFFDC2626L, 0xFFFFFFFFL),
+                                Triple("Indigo", 0xFF4F46E5L, 0xFFFFFFFFL),
+                                Triple("White Black", 0xFFFFFFFFL, 0xFF0F172AL)
+                            ).forEach { (name, bg, fg) ->
+                                FilterChip(selected = state.hookBgColorHex == bg && state.hookTextColorHex == fg, onClick = {
+                                    state = state.copy(hookBgColorHex = bg, hookTextColorHex = fg)
+                                }, label = { Text(name) })
                             }
                         }
-                        Text("Hook Vertical Position: ${(state.hookPosY * 100).toInt()}%")
-                        Slider(value = state.hookPosY.coerceIn(0.08f, 0.85f), onValueChange = { state = state.copy(hookPosY = it.coerceIn(0.08f, 0.85f)) }, valueRange = 0.08f..0.85f)
-                        Text("Hook Size: ${"%.1f".format(state.hookScale)}x")
+                        Text("Hook Vertical Position: ${(state.hookPosY * 100).toInt()}%", color = sc.textSecondary)
+                        Slider(value = state.hookPosY, onValueChange = { state = state.copy(hookPosY = it) }, valueRange = 0.08f..0.85f)
+                        Text("Hook Size: ${"%.1f".format(state.hookScale)}x", color = sc.textSecondary)
                         Slider(value = state.hookScale, onValueChange = { state = state.copy(hookScale = it) }, valueRange = 0.7f..1.6f)
-                        Text("Hook Font Family", style = MaterialTheme.typography.titleSmall)
+                        Text("Hook Font Family", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall)
                         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CaptionFont.entries.forEach { font ->
-                                FilterChip(selected = state.hookFont == font, onClick = { state = state.copy(hookFont = font) }, label = { Text(font.label) })
+                            CaptionFont.entries.forEach { f ->
+                                FilterChip(selected = state.hookFont == f, onClick = { state = state.copy(hookFont = f) }, label = { Text(f.label) })
                             }
                         }
                     }
-                    3 -> { // Captions + Color Presets + Manual Paragraph / Cue List Editor
+                    4 -> { // Captions
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Dynamic Video Subtitles")
+                            Text("Dynamic Video Subtitles", color = sc.textPrimary)
                             Switch(checked = state.captionsEnabled, onCheckedChange = { state = state.copy(captionsEnabled = it) })
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Force UPPERCASE Font")
+                            Text("Force UPPERCASE Font", color = sc.textPrimary)
                             Switch(checked = state.forceUppercase, onCheckedChange = { state = state.copy(forceUppercase = it) })
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Caption Background Pill (Optional)")
+                            Text("Caption Background Pill (Optional)", color = sc.textSecondary)
                             Switch(checked = state.showCaptionBackground, onCheckedChange = { state = state.copy(showCaptionBackground = it) })
                         }
-                        Button(
-                            onClick = { onTranscribe(state) },
-                            enabled = !isTranscribing && state.sourceUriString.isNotBlank(),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(if (isTranscribing) "Transcribing..." else "Re-Transcribe Clip Audio (Sherpa-ONNX)")
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CaptionLanguage.entries.forEach { lang ->
+                                FilterChip(selected = state.captionLanguage == lang, onClick = { state = state.copy(captionLanguage = lang) }, label = { Text(lang.label) })
+                            }
                         }
-                        Text("Color Preset", style = MaterialTheme.typography.titleSmall)
+                        Button(onClick = { onTranscribe(state) }, enabled = !isTranscribing, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (isTranscribing) "Transcribing..." else "Generate / Re-Transcribe (${state.captionLanguage.label})")
+                        }
+                        Text("Color Preset", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall)
                         val captionPresets = listOf(
-                            "Viral Yellow" to 0xFFFACC15L,
-                            "Neon Cyan" to 0xFF22D3EEL,
-                            "Modern Clean" to 0xFFFFFFFFL,
-                            "High Energy Lime" to 0xFF4ADE80L,
-                            "Sunset Amber" to 0xFFFB923CL
+                            "Gold" to 0xFFFACC15L,
+                            "Cyan" to 0xFF22D3EEL,
+                            "Lime" to 0xFF4ADE80L,
+                            "Amber" to 0xFFFB923CL,
+                            "White" to 0xFFFFFFFFL
                         )
                         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             captionPresets.forEach { (label, hex) ->
                                 FilterChip(
                                     selected = state.activeWordColorHex == hex,
                                     onClick = { state = state.copy(activeWordColorHex = hex) },
-                                    label = { Text(label) }
+                                    label = { Text(label, color = if (state.activeWordColorHex == hex) sc.accent else Color(hex)) }
                                 )
                             }
                         }
-                        Text("Caption Vertical Position: ${(state.captionPosY * 100).toInt()}%")
-                        Slider(value = state.captionPosY.coerceIn(0.14f, 0.82f), onValueChange = { state = state.copy(captionPosY = it.coerceIn(0.14f, 0.82f)) }, valueRange = 0.14f..0.82f)
-                        Text("Caption Size: ${"%.1f".format(state.captionScale)}x")
-                        Slider(value = state.captionScale, onValueChange = { state = state.copy(captionScale = it) }, valueRange = 0.7f..1.5f)
-                        Text("Caption Font Family", style = MaterialTheme.typography.titleSmall)
+                        Text("Caption Vertical Position: ${(state.captionPosY * 100).toInt()}%", color = sc.textSecondary)
+                        Slider(value = state.captionPosY, onValueChange = { state = state.copy(captionPosY = it) }, valueRange = 0.14f..0.85f)
+                        Text("Caption Size: ${"%.1f".format(state.captionScale)}x", color = sc.textSecondary)
+                        Slider(value = state.captionScale, onValueChange = { state = state.copy(captionScale = it) }, valueRange = 0.7f..1.6f)
+                        Text("Caption Font Family", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall)
                         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CaptionFont.entries.forEach { font ->
-                                FilterChip(selected = state.captionFont == font, onClick = { state = state.copy(captionFont = font) }, label = { Text(font.label) })
+                            CaptionFont.entries.forEach { f ->
+                                FilterChip(selected = state.captionFont == f, onClick = { state = state.copy(captionFont = f) }, label = { Text(f.label) })
                             }
                         }
-
-                        Text("Caption Animation", style = MaterialTheme.typography.titleSmall)
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Caption Animation", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             CaptionAnimation.entries.forEach { anim ->
-                                FilterChip(
-                                    selected = state.captionAnimation == anim,
+                                Card(
                                     onClick = { state = state.copy(captionAnimation = anim) },
-                                    label = { Text(anim.label) }
-                                )
+                                    colors = CardDefaults.cardColors(containerColor = if (state.captionAnimation == anim) sc.accentSoft else sc.surfaceElevated),
+                                    border = BorderStroke(1.dp, if (state.captionAnimation == anim) sc.accent else sc.border)
+                                ) {
+                                    Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                                        Text(anim.label, color = sc.textPrimary, fontWeight = FontWeight.Bold)
+                                        Text(anim.subtitle, color = sc.textSecondary, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
                             }
                         }
-
-                        // Manual Caption Editor (Paragraph vs Cue List)
+                        HorizontalDivider(color = sc.border)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Edit Captions (${editableCues.size} words)", fontWeight = FontWeight.Bold)
+                            Text("Edit Captions (${editableCues.size} words)", color = sc.textPrimary, fontWeight = FontWeight.Bold)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 FilterChip(selected = isParagraphMode, onClick = { isParagraphMode = true }, label = { Text("Paragraph") })
                                 FilterChip(selected = !isParagraphMode, onClick = { isParagraphMode = false }, label = { Text("Cue List") })
@@ -722,33 +963,34 @@ fun ClipStudioEditorScreen(
                                 value = paragraphText,
                                 onValueChange = { paragraphText = it },
                                 label = { Text("Edit full caption text") },
-                                modifier = Modifier.fillMaxWidth().height(110.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                minLines = 3
                             )
-                            OutlinedButton(
+                            Button(
                                 onClick = {
-                                    val words = paragraphText.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-                                    if (words.isNotEmpty()) {
-                                        val durUs = ((state.endMs - state.startMs).coerceAtLeast(1000L)) * 1000L
-                                        val perUs = (durUs / words.size).coerceAtLeast(150_000L)
-                                        val baseUs = state.startMs * 1000L
-                                        editableCues = words.mapIndexed { i, w ->
-                                            WordCue(w, baseUs + i * perUs, baseUs + (i + 1) * perUs)
+                                    val newWords = paragraphText.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                                    if (newWords.isNotEmpty()) {
+                                        val spanUs = ((state.endMs - state.startMs).coerceAtLeast(1000L)) * 1000L
+                                        val stepUs = spanUs / newWords.size
+                                        editableCues = newWords.mapIndexed { idx, wd ->
+                                            val old = editableCues.getOrNull(idx)
+                                            val st = old?.startUs ?: (state.startMs * 1000L + idx * stepUs)
+                                            val en = old?.endUs ?: (st + stepUs - 20_000L)
+                                            WordCue(wd, st, en)
                                         }
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text("Apply Paragraph Changes") }
                         } else {
-                            editableCues.take(20).forEachIndexed { idx, cue ->
+                            editableCues.take(60).forEachIndexed { idx, cue ->
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("${"%.1f".format(cue.startUs / 1_000_000f)}s", style = MaterialTheme.typography.labelSmall)
+                                    Text("${"%.1f".format(cue.startUs / 1_000_000f)}s", color = sc.textSecondary, style = MaterialTheme.typography.labelSmall)
                                     OutlinedTextField(
                                         value = cue.word,
-                                        onValueChange = { newWord ->
-                                            val updated = editableCues.toMutableList()
-                                            updated[idx] = cue.copy(word = newWord)
-                                            editableCues = updated
-                                            paragraphText = updated.joinToString(" ") { it.word }
+                                        onValueChange = { nw ->
+                                            editableCues = editableCues.toMutableList().also { it[idx] = cue.copy(word = nw) }
+                                            paragraphText = editableCues.joinToString(" ") { it.word }
                                         },
                                         singleLine = true,
                                         modifier = Modifier.weight(1f)
@@ -757,42 +999,90 @@ fun ClipStudioEditorScreen(
                             }
                         }
                     }
-                    4 -> { // Overlays: Badge Color Themes + Position Presets + Drag
+                    5 -> { // Brand Studio inside Editor
+                        Text("Apply Brand Preset", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            brandPresets.forEach { preset ->
+                                FilterChip(
+                                    selected = state.brandText == preset.brandText && state.watermarkMode == preset.watermarkMode && state.brandLogoUriString == preset.logoUriString,
+                                    onClick = { state = preset.applyTo(state) },
+                                    label = { Text(preset.name) }
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { logoPicker.launch(arrayOf("image/*")) }, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (state.brandLogoUriString.isBlank()) "Attach Logo" else "Change Logo")
+                            }
+                            if (state.brandLogoUriString.isNotBlank()) {
+                                OutlinedButton(onClick = { state = state.copy(brandLogoUriString = "") }) { Text("Remove", color = sc.danger) }
+                            }
+                        }
+                        if (state.brandLogoUriString.isNotBlank()) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FacecamCorner.entries.forEach { corner ->
+                                    FilterChip(
+                                        selected = state.brandLogoCorner == corner,
+                                        onClick = { state = state.copy(brandLogoCorner = corner) },
+                                        label = { Text(corner.label, fontSize = 11.sp) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                            Text("Logo Size: ${"%.1f".format(state.brandLogoScale)}x", color = sc.textSecondary)
+                            Slider(value = state.brandLogoScale, onValueChange = { state = state.copy(brandLogoScale = it) }, valueRange = 0.5f..1.8f)
+                        }
+                        OutlinedTextField(
+                            value = state.brandText,
+                            onValueChange = { state = state.copy(brandText = it) },
+                            label = { Text("Brand Handle / Text (e.g. @MachiFactu)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
+                        OutlinedTextField(
+                            value = state.watermarkText,
+                            onValueChange = { state = state.copy(watermarkText = it) },
+                            label = { Text("Watermark Text") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            WatermarkMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = state.watermarkMode == mode,
+                                    onClick = { state = state.copy(watermarkMode = mode) },
+                                    label = { Text(mode.label) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        if (state.watermarkMode != WatermarkMode.NONE) {
+                            Text("Watermark Opacity: ${(state.watermarkOpacity * 100).toInt()}%", color = sc.textSecondary)
+                            Slider(value = state.watermarkOpacity, onValueChange = { state = state.copy(watermarkOpacity = it) }, valueRange = 0.08f..0.60f)
+                        }
+                    }
+                    6 -> { // Filters & Badges
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Stickers & Floating Badges")
+                            Text("Stickers & Floating Badges", color = sc.textPrimary)
                             Switch(checked = state.badgeEnabled, onCheckedChange = { state = state.copy(badgeEnabled = it) })
                         }
                         OutlinedTextField(value = state.badgeText, onValueChange = { state = state.copy(badgeText = it) }, label = { Text("Badge Text") }, modifier = Modifier.fillMaxWidth())
-                        Text("Badge Color Theme", style = MaterialTheme.typography.titleSmall)
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("Fire Red" to 0xFFEF4444L, "Golden Star" to 0xFFD97706L, "Neon Cyber" to 0xFF06B6D4L, "Electric Lime" to 0xFF16A34AL).forEach { (name, hex) ->
+                        Text("Badge Color Theme", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("Red" to 0xFFEF4444L, "Indigo" to 0xFF4F46E5L, "Emerald" to 0xFF10B981L, "Amber" to 0xFFF59E0BL).forEach { (name, hex) ->
                                 FilterChip(selected = state.badgeColorHex == hex, onClick = { state = state.copy(badgeColorHex = hex) }, label = { Text(name) })
                             }
                         }
-                        Text("Screen Position", style = MaterialTheme.typography.titleSmall)
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(
-                                Triple("Top Left", 0.22f, 0.20f),
-                                Triple("Top Right", 0.78f, 0.20f),
-                                Triple("Center", 0.50f, 0.50f),
-                                Triple("Bottom Left", 0.22f, 0.80f),
-                                Triple("Bottom Right", 0.78f, 0.80f)
-                            ).forEach { (posName, px, py) ->
-                                AssistChip(onClick = { state = state.copy(badgePosX = px, badgePosY = py) }, label = { Text(posName) })
-                            }
-                        }
-                        Text("Badge Scale: ${"%.1f".format(state.badgeScale)}x")
-                        Slider(value = state.badgeScale, onValueChange = { state = state.copy(badgeScale = it) }, valueRange = 0.7f..1.6f)
-                    }
-                    5 -> { // Filters
-                        Text("Color Grading & Visual Filters", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text("Color Grading & Visual Filters", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         VideoFilterPreset.entries.forEach { f ->
                             Card(
                                 onClick = { state = state.copy(filterPreset = f) },
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = CardDefaults.cardColors(containerColor = if (state.filterPreset == f) Color(0xFFEDE9FE) else Color(0xFFF1F5F9))
+                                colors = CardDefaults.cardColors(containerColor = if (state.filterPreset == f) sc.accentSoft else sc.surfaceElevated),
+                                border = BorderStroke(1.dp, if (state.filterPreset == f) sc.accent else sc.border)
                             ) {
-                                Text(f.label, modifier = Modifier.padding(14.dp), fontWeight = FontWeight.SemiBold)
+                                Text(f.label, color = sc.textPrimary, modifier = Modifier.fillMaxWidth().padding(12.dp), fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
