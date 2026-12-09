@@ -34,7 +34,7 @@ object HookOptionSelector {
         return cleaned.minByOrNull { kotlin.math.abs(it.length - 22) }
     }
 
-    fun fallbackFromTranscript(transcript: String, maxWords: Int = 5, maxChars: Int = 32): String {
+    fun fallbackFromTranscript(transcript: String, maxWords: Int = 5, maxChars: Int = 24): String {
         val words = transcript.split(Regex("\\s+")).filter { it.isNotBlank() }
         if (words.isEmpty()) return ""
         val firstHalfEnd = (words.size / 2).coerceAtLeast(minOf(words.lastIndex, maxWords - 1))

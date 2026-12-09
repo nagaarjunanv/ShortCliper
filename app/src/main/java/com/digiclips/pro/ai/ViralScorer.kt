@@ -89,7 +89,7 @@ object ViralScorer {
             var sum = 0f
             for (b in b0..b1) sum += binRmsValues[b]
             val avgRms = sum / (b1 - b0 + 1)
-            (avgRms * 220f).toInt().coerceIn(0, 100)
+            (avgRms * 300f).toInt().coerceIn(0, 100)
         } else null
         if (energyPct != null) {
             weightedScores += energyPct to 0.10f

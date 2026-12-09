@@ -13,7 +13,8 @@ class CanvasLayoutModesTest {
         assertEquals(7, CanvasLayoutMode.entries.size)
         assertTrue(CanvasLayoutMode.entries.contains(CanvasLayoutMode.DUAL_PIP))
         assertTrue(CanvasLayoutMode.entries.contains(CanvasLayoutMode.CINEMA_FIT))
-        assertEquals(3, MotionKeyframeType.entries.size)
+        assertEquals(4, MotionKeyframeType.entries.size)
+        assertTrue(MotionKeyframeType.entries.contains(MotionKeyframeType.ZOOM_IN))
         val state = ClipEditorState(layoutMode = CanvasLayoutMode.DUAL_PIP)
         assertEquals(CanvasLayoutMode.DUAL_PIP, state.layoutMode)
     }
