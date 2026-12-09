@@ -37,7 +37,7 @@ fun HistoryScreen(
 
     Scaffold(
         modifier = Modifier.fillMaxSize().safeDrawingPadding(),
-        containerColor = Color(0xFFF8FAFC),
+        containerColor = c.bg,
         topBar = {
             TopAppBar(
                 title = { Text("Pipeline History", fontWeight = FontWeight.Bold) },
@@ -88,7 +88,7 @@ fun HistoryScreen(
 
                     Card(
                         shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        colors = CardDefaults.cardColors(containerColor = c.surface),
                         border = BorderStroke(1.dp, if (checked) Color(0xFF4F46E5) else Color(0xFFE2E8F0)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -134,7 +134,7 @@ fun HistoryScreen(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .background(Color(0xFFF8FAFC), RoundedCornerShape(8.dp))
+                                                .background(c.surfaceElevated, RoundedCornerShape(8.dp))
                                                 .padding(8.dp),
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically

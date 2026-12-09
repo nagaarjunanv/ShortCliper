@@ -33,6 +33,7 @@ data class RenderedClipItem(
     val renderedFilePath: String?
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ResultsScreen(
     clips: List<RenderedClipItem>,
@@ -42,6 +43,7 @@ fun ResultsScreen(
     onOpenHistory: () -> Unit,
     onBackHome: () -> Unit
 ) {
+    val c = StudioTheme.colors
     val context = LocalContext.current
     var selectedIdx by remember { mutableIntStateOf(0) }
     var savedMsg by remember { mutableStateOf<String?>(null) }
@@ -57,8 +59,6 @@ fun ResultsScreen(
             ?.let { Uri.fromFile(it) }
     }
 
-    // Results must never fall back to the original source: doing so can make an
-    // unrendered/failed clip look like a successful export to the user.
     val exoPlayer = remember(previewUri) {
         previewUri?.let { uri ->
             ExoPlayer.Builder(context).build().apply {
@@ -97,9 +97,14 @@ fun ResultsScreen(
 
     Scaffold(
         modifier = Modifier.fillMaxSize().safeDrawingPadding(),
-        containerColor = Color(0xFFF8FAFC),
+        containerColor = c.bg,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = c.surface,
+                    titleContentColor = c.textPrimary,
+                    navigationIconContentColor = c.textPrimary
+                ),
                 title = { Text("Your Viral Clip", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBackHome) {
@@ -117,7 +122,11 @@ fun ResultsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("${clips.size} Unique Clip(s) Generated • Tap to switch", style = MaterialTheme.typography.labelLarge)
+            Text(
+                "${clips.size} Unique Clip(s) Generated • Tap to switch",
+                style = MaterialTheme.typography.labelLarge,
+                color = c.textSecondary
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 clips.forEachIndexed { idx, _ ->
                     FilterChip(
@@ -126,7 +135,19 @@ fun ResultsScreen(
                             selectedIdx = idx
                             savedMsg = null
                         },
-                        label = { Text("Clip ${idx + 1}") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = c.surface,
+                            labelColor = c.textPrimary,
+                            selectedContainerColor = Color(0xFF4F46E5),
+                            selectedLabelColor = Color.White
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selectedIdx == idx,
+                            borderColor = c.border,
+                            selectedBorderColor = Color(0xFF4F46E5)
+                        ),
+                        label = { Text("Clip ${idx + 1}", fontWeight = FontWeight.SemiBold) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -147,8 +168,6 @@ fun ResultsScreen(
                             player = exoPlayer
                         } },
                         update = { view ->
-                            // Compose may retain the AndroidView while the selected clip changes.
-                            // Always detach it from the previous player and attach the current one.
                             if (view.player !== exoPlayer) view.player = exoPlayer
                         },
                         modifier = Modifier.fillMaxSize()
@@ -163,33 +182,78 @@ fun ResultsScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AssistChip(onClick = {}, label = { Text("${(active.candidate.editorState.endMs - active.candidate.editorState.startMs) / 1000}s Clip") })
-                AssistChip(onClick = {}, label = { Text("${active.candidate.viralScore} Viral Score") })
+                AssistChip(
+                    onClick = {},
+                    colors = AssistChipDefaults.assistChipColors(
+                        containerColor = c.surfaceElevated,
+                        labelColor = c.textPrimary
+                    ),
+                    border = BorderStroke(1.dp, c.border),
+                    label = {
+                        Text(
+                            "${(active.candidate.editorState.endMs - active.candidate.editorState.startMs) / 1000}s Clip",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                )
+                AssistChip(
+                    onClick = {},
+                    colors = AssistChipDefaults.assistChipColors(
+                        containerColor = Color(0xFF4F46E5).copy(alpha = 0.16f),
+                        labelColor = if (c.isDark) c.accent else Color(0xFF4F46E5)
+                    ),
+                    border = BorderStroke(1.dp, Color(0xFF4F46E5)),
+                    label = {
+                        Text(
+                            "${active.candidate.viralScore} Viral Score",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                )
             }
 
-            Text(active.candidate.editorState.hookText, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                active.candidate.editorState.hookText,
+                color = c.textPrimary,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
 
             Card(
                 shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                colors = CardDefaults.cardColors(containerColor = c.surface),
+                border = BorderStroke(1.dp, c.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("AI SUMMARY", style = MaterialTheme.typography.labelSmall, color = Color(0xFF4F46E5), fontWeight = FontWeight.Bold)
-                    Text(active.candidate.summary, style = MaterialTheme.typography.bodySmall)
+                    val sb = active.candidate.storyboard
+                    if (sb.hookContent.isNotBlank() || sb.mainContent.isNotBlank()) {
+                        Text("AI STORYBOARD", style = MaterialTheme.typography.labelSmall, color = c.success, fontWeight = FontWeight.Bold)
+                        if (sb.hookContent.isNotBlank()) {
+                            Text("Hook (0-3s): ${sb.hookContent}", style = MaterialTheme.typography.bodySmall, color = c.textPrimary)
+                        }
+                        if (sb.mainContent.isNotBlank()) {
+                            Text("Main Content: ${sb.mainContent}", style = MaterialTheme.typography.bodySmall, color = c.textPrimary)
+                        }
+                        if (sb.ctaOrPayoff.isNotBlank()) {
+                            Text("Payoff / Twist: ${sb.ctaOrPayoff}", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    Text("AI SUMMARY", style = MaterialTheme.typography.labelSmall, color = c.accent, fontWeight = FontWeight.Bold)
+                    Text(active.candidate.summary, style = MaterialTheme.typography.bodySmall, color = c.textPrimary)
                     Spacer(Modifier.height(4.dp))
-                    Text("WHY IT WILL GO VIRAL", style = MaterialTheme.typography.labelSmall, color = Color(0xFFD97706), fontWeight = FontWeight.Bold)
-                    Text(active.candidate.whyViral, style = MaterialTheme.typography.bodySmall)
+                    Text("WHY IT WILL GO VIRAL", style = MaterialTheme.typography.labelSmall, color = Color(0xFFF59E0B), fontWeight = FontWeight.Bold)
+                    Text(active.candidate.whyViral, style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
                     Spacer(Modifier.height(4.dp))
-                    Text(active.candidate.hashtags, style = MaterialTheme.typography.labelSmall, color = Color(0xFF4F46E5))
+                    Text(active.candidate.hashtags, style = MaterialTheme.typography.labelSmall, color = c.accent)
                 }
             }
 
             if (savedMsg != null) {
                 Text(
                     savedMsg!!,
-                    color = if (savedMsg!!.startsWith("Saved to ")) Color(0xFF059669) else Color(0xFFDC2626),
+                    color = if (savedMsg!!.startsWith("Saved to ")) c.success else c.danger,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -199,63 +263,88 @@ fun ResultsScreen(
                     val result = onSaveToGallery(active)
                     savedMsg = if (result.startsWith("Movies/")) "Saved to $result" else result
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF4F46E5),
+                    contentColor = Color.White
+                ),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth().height(50.dp)
             ) {
-                Text("Save to Gallery", fontWeight = FontWeight.Bold)
+                Text("Save to Gallery", color = Color.White, fontWeight = FontWeight.Bold)
             }
 
             OutlinedButton(
                 onClick = { savedMsg = onExportSrt(active) },
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = c.textPrimary),
+                border = BorderStroke(1.dp, c.border),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Export .SRT Subtitles")
+                Text("Export .SRT Subtitles", fontWeight = FontWeight.SemiBold)
             }
 
             Button(
                 onClick = { onEditInStudio(active) },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6D28D9)),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF6D28D9),
+                    contentColor = Color.White
+                ),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth().height(50.dp)
             ) {
-                Text("Edit Clip in Studio", fontWeight = FontWeight.Bold)
+                Text("Edit Clip in Studio", color = Color.White, fontWeight = FontWeight.Bold)
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { shareClip("com.google.android.youtube") },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFDC2626),
+                        contentColor = Color.White
+                    ),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).height(46.dp)
                 ) {
-                    Text("Share YouTube", style = MaterialTheme.typography.labelMedium)
+                    Text("Share YouTube", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 }
                 Button(
                     onClick = { shareClip("com.instagram.android") },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDB2777)),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFDB2777),
+                        contentColor = Color.White
+                    ),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).height(46.dp)
                 ) {
-                    Text("Share Instagram", style = MaterialTheme.typography.labelMedium)
+                    Text("Share Instagram", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 }
             }
 
             OutlinedButton(
                 onClick = { shareClip(null) },
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = c.textPrimary),
+                border = BorderStroke(1.dp, c.border),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("More Share Options")
+                Text("More Share Options", fontWeight = FontWeight.SemiBold)
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onOpenHistory, modifier = Modifier.weight(1f)) {
-                    Text("View All Clips")
+                OutlinedButton(
+                    onClick = onOpenHistory,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = c.textPrimary),
+                    border = BorderStroke(1.dp, c.border),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("View All Clips", fontWeight = FontWeight.SemiBold)
                 }
-                TextButton(onClick = onBackHome, modifier = Modifier.weight(1f)) {
-                    Text("Create Another Clip")
+                TextButton(
+                    onClick = onBackHome,
+                    colors = ButtonDefaults.textButtonColors(contentColor = c.accent),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Create Another Clip", fontWeight = FontWeight.Bold)
                 }
             }
         }

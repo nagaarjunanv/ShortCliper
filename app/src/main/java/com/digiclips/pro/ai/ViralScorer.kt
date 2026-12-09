@@ -82,14 +82,14 @@ object ViralScorer {
         val weightedScores = mutableListOf<Pair<Int, Float>>()
         val parts = mutableListOf<String>()
 
-        // 1. Audio Energy (0..100, null if no audio bins)
+        // 1. Audio Energy (0..100, calibrated so normal speech doesn't saturate at 99)
         val energyPct: Int? = if (binRmsValues.isNotEmpty() && binDurationSec > 0) {
             val b0 = (startMs / (binDurationSec * 1000L)).toInt().coerceIn(0, binRmsValues.lastIndex)
             val b1 = (endMs / (binDurationSec * 1000L)).toInt().coerceIn(b0, binRmsValues.lastIndex)
             var sum = 0f
             for (b in b0..b1) sum += binRmsValues[b]
             val avgRms = sum / (b1 - b0 + 1)
-            (avgRms * 400f).toInt().coerceIn(0, 100)
+            (avgRms * 220f).toInt().coerceIn(0, 100)
         } else null
         if (energyPct != null) {
             weightedScores += energyPct to 0.10f
@@ -104,14 +104,14 @@ object ViralScorer {
         val hookPct: Int?
         if (clipCues.isNotEmpty()) {
             val wps = clipCues.size / durSec
-            pacingPct = (wps * 33f).toInt().coerceIn(0, 100)
+            pacingPct = (wps * 30f).toInt().coerceIn(0, 100)
             weightedScores += pacingPct to 0.15f
             parts += "Pacing (${"%.1f".format(wps)} w/s): $pacingPct/100 (weight 15%)"
 
             val text = clipCues.joinToString(" ") { it.word }.lowercase()
             val hookKeywords = listOf("why", "how", "what", "wait", "never", "secret", "crazy", "shocking", "bro", "machan", "dei", "enna", "super", "actually", "truth")
             val hits = hookKeywords.count { text.contains(it) } + (if (text.contains("?")) 2 else 0) + (if (text.contains("!")) 2 else 0)
-            hookPct = (hits * 18).coerceIn(0, 100)
+            hookPct = (hits * 16).coerceIn(0, 100)
             weightedScores += hookPct to 0.15f
             parts += "Lexical hook cues: $hookPct/100 (weight 15%; heuristic only)"
         } else {

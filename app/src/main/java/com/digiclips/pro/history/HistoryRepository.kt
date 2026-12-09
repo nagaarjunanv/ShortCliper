@@ -69,7 +69,13 @@ class HistoryRepository(private val context: Context) {
                             viralScore = co.optInt("viralScore", 80),
                             summary = co.optString("summary", ""),
                             whyViral = co.optString("whyViral", ""),
-                            hashtags = co.optString("hashtags", "#Shorts #Viral")
+                            hashtags = co.optString("hashtags", "#Shorts #Viral"),
+                            storyboard = ClipStoryboard(
+                                hookLine = co.optString("hookText", ""),
+                                hookContent = co.optString("sbHookContent", ""),
+                                mainContent = co.optString("sbMainContent", ""),
+                                ctaOrPayoff = co.optString("sbPayoff", "")
+                            )
                         ),
                         renderedFilePath = co.optString("renderedFilePath", "").ifBlank { null }
                     )
@@ -154,6 +160,9 @@ class HistoryRepository(private val context: Context) {
                             put("summary", item.candidate.summary)
                             put("whyViral", item.candidate.whyViral)
                             put("hashtags", item.candidate.hashtags)
+                            put("sbHookContent", item.candidate.storyboard.hookContent)
+                            put("sbMainContent", item.candidate.storyboard.mainContent)
+                            put("sbPayoff", item.candidate.storyboard.ctaOrPayoff)
                             put("renderedFilePath", item.renderedFilePath ?: "")
                         })
                     }

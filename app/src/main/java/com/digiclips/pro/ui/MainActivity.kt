@@ -76,9 +76,29 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(LocalStudioColors provides palette) {
                 MaterialTheme(
                     colorScheme = if (isDarkStudio) {
-                        darkColorScheme(primary = palette.accent, background = palette.bg, surface = palette.surface)
+                        darkColorScheme(
+                            primary = palette.accent,
+                            onPrimary = Color.White,
+                            background = palette.bg,
+                            onBackground = palette.textPrimary,
+                            surface = palette.surface,
+                            onSurface = palette.textPrimary,
+                            surfaceVariant = palette.surfaceElevated,
+                            onSurfaceVariant = palette.textSecondary,
+                            outline = palette.border
+                        )
                     } else {
-                        lightColorScheme(primary = palette.accent, background = palette.bg, surface = palette.surface)
+                        lightColorScheme(
+                            primary = palette.accent,
+                            onPrimary = Color.White,
+                            background = palette.bg,
+                            onBackground = palette.textPrimary,
+                            surface = palette.surface,
+                            onSurface = palette.textPrimary,
+                            surfaceVariant = palette.surfaceElevated,
+                            onSurfaceVariant = palette.textSecondary,
+                            outline = palette.border
+                        )
                     }
                 ) {
                     val context = LocalContext.current

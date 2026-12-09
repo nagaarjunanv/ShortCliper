@@ -54,7 +54,7 @@ class QwenViralBrain(private val context: Context) {
         engine = cpuEngine
     }
 
-    /** One compact ranking pass over only the best multi-signal candidates. */
+    /** Multi-candidate ranking + storyboard pass compatible with Qwen 2.5, Qwen 3, and Gemma 4 E2B. */
     suspend fun rankCandidateWindows(
         candidateContext: String,
         languageHint: String,
@@ -64,32 +64,60 @@ class QwenViralBrain(private val context: Context) {
         val prompt = """
             /no_think
             You are DigiClips Pro's senior short-form story editor. Rank ONLY the supplied
-            candidate IDs. Do not invent timestamps, dialogue, facial expressions, audience
-            behaviour or events. A loud moment is not automatically a hook.
+            candidate IDs. Do not invent timestamps, dialogue, or events. A loud moment is
+            not automatically a hook.
 
-            For each candidate judge: immediate curiosity, understandable setup, strongest
-            complete line/reveal, payoff, pacing, visual energy/framing, and whether the
-            moment works without the rest of the source. Prefer specific funny/surprising/emotional
-            turns over generic phrases. Respect $languageHint. Use replay/audio/visual/VAD/chapter
-            data only as evidence.
+            For each candidate, build a short-form storyboard in $languageHint:
+            1) hook_line: punchy 2-6 word on-screen title (<=36 chars) grounded in the clip
+            2) hook_content: what grabs attention in the first 0-3s (opening line/visual)
+            3) main_content: the core story, setup, conflict, or explanation in the body
+            4) payoff: the punchline, reveal, twist, or loop ending
+            5) score: realistic 0-100 viral score based on curiosity, clarity, pacing, visual framing, and payoff
+            6) hook_start_sec: absolute source timestamp inside that candidate range, or null
 
-            Return at most 3 records, one per candidate, sorted best first. Do not change any
-            candidate's source range. hook_start_sec MUST be an absolute source timestamp inside
-            that candidate range, or null. Keep hook_line short and grounded in the transcript.
-            Return JSON only:
-            [{"candidate_id":"C1","score":91,"hook_start_sec":42.4,
-              "hook_line":"...","summary":"...","reason":"..."}]
+            Return ONLY a valid JSON array (no markdown fences, no commentary), sorted best first:
+            [{"candidate_id":"C1","score":88,"hook_start_sec":42.4,"hook_line":"...",
+              "hook_content":"...","main_content":"...","payoff":"...",
+              "summary":"...","reason":"..."}]
 
             SIGNALS:
             ${discoveryEvidence.take(1200)}
 
             CANDIDATES WITH ABSOLUTE SOURCE TIMESTAMPS:
-            ${candidateContext.take(7000)}
+            ${candidateContext.take(6000)}
         """.trimIndent()
         val imagePaths = if (visionEnabled) {
             candidateKeyframes.values.filter { File(it).exists() }.take(3)
         } else emptyList()
-        return generateCompact(prompt = prompt, maxOutputTokens = 240, imagePaths = imagePaths)
+        return generateCompact(prompt = prompt, maxOutputTokens = 640, imagePaths = imagePaths)
+    }
+
+    /** Compact single-candidate storyboard fallback when a smaller model truncates or skips the batch array. */
+    suspend fun analyzeSingleCandidateStoryboard(
+        candidateId: String,
+        candidateContext: String,
+        languageHint: String,
+        imagePath: String? = null
+    ): String {
+        val prompt = """
+            /no_think
+            Analyze $candidateId for a viral short clip in $languageHint.
+            Return ONLY one JSON object (no markdown):
+            {"candidate_id":"$candidateId","score":84,"hook_start_sec":null,
+             "hook_line":"2-5 word punchy hook",
+             "hook_content":"0-3s opening hook line/moment",
+             "main_content":"core story/body",
+             "payoff":"ending twist or punchline",
+             "summary":"1-sentence summary",
+             "reason":"why viewers will watch till the end"}
+
+            TRANSCRIPT:
+            ${candidateContext.take(2400)}
+        """.trimIndent()
+        val images = if (visionEnabled && !imagePath.isNullOrBlank() && File(imagePath).exists()) {
+            listOf(imagePath)
+        } else emptyList()
+        return generateCompact(prompt = prompt, maxOutputTokens = 320, imagePaths = images)
     }
 
     /** A separate hook-writing pass, restricted to the final selected clips. */
@@ -97,18 +125,17 @@ class QwenViralBrain(private val context: Context) {
         generateCompact(
             prompt = """
                 /no_think
-                You write high-retention short-video opening text in $languageHint.
-                For each supplied candidate, generate exactly 5 distinct hook options.
-                Rules: maximum 6 words and 24 characters per option; preferably ALL CAPS;
-                create curiosity without lying; use at least one real word/phrase from that
-                candidate's transcript; match the transcript language; no generic clickbait,
-                no invented claims, no spoilers that remove the reason to watch.
+                You write high-retention short-video opening hooks in $languageHint.
+                For each supplied candidate, generate 5 distinct hook options.
+                Rules: 2-6 words (<=36 chars) per option; preferably ALL CAPS; create
+                curiosity from the real topic/twist; match the transcript language;
+                never use generic clickbait like "WAIT FOR THE END" or "YOU WON'T BELIEVE".
                 Return JSON only:
                 [{"candidate_id":"C1","options":["...","...","...","...","..."]}]
                 FINAL CLIP TRANSCRIPTS:
-                ${candidateContext.take(5000)}
+                ${candidateContext.take(4500)}
             """.trimIndent(),
-            maxOutputTokens = 260
+            maxOutputTokens = 360
         )
 
     private suspend fun generateCompact(

@@ -26,6 +26,7 @@ fun ModelManagerScreen(
     storage: ModelStorageManager,
     onDone: () -> Unit
 ) {
+    val c = StudioTheme.colors
     val scope = rememberCoroutineScope()
     val deviceRamGb = remember { storage.getDeviceRamGb() }
     var activeId by remember { mutableStateOf(storage.getActiveModelId()) }
@@ -35,7 +36,7 @@ fun ModelManagerScreen(
 
     Scaffold(
         modifier = Modifier.fillMaxSize().safeDrawingPadding(),
-        containerColor = Color(0xFFF8FAFC),
+        containerColor = c.bg,
         topBar = {
             TopAppBar(
                 title = {
@@ -56,7 +57,7 @@ fun ModelManagerScreen(
             )
         },
         bottomBar = {
-            Surface(shadowElevation = 8.dp, color = Color.White) {
+            Surface(shadowElevation = 8.dp, color = c.surface) {
                 OutlinedButton(
                     onClick = onDone,
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -100,7 +101,7 @@ fun ModelManagerScreen(
 
                     Card(
                         shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        colors = CardDefaults.cardColors(containerColor = c.surface),
                         border = BorderStroke(
                             width = if (isActive) 2.dp else 1.dp,
                             color = if (isActive) Color(0xFF10B981) else Color(0xFFE2E8F0)
@@ -138,8 +139,8 @@ fun ModelManagerScreen(
                             Text(model.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                AssistChip(onClick = {}, label = { Text("Size: ${model.sizeLabel}") })
-                                AssistChip(onClick = {}, label = { Text("Min RAM: ${model.minRamGb} GB") })
+                                AssistChip(onClick = {}, colors = AssistChipDefaults.assistChipColors(containerColor = c.surfaceElevated, labelColor = c.textPrimary), label = { Text("Size: ${model.sizeLabel}") })
+                                AssistChip(onClick = {}, colors = AssistChipDefaults.assistChipColors(containerColor = c.surfaceElevated, labelColor = c.textPrimary), label = { Text("Min RAM: ${model.minRamGb} GB") })
                             }
 
                             Text(model.subtitle, style = MaterialTheme.typography.bodySmall, color = Color(0xFF475569))

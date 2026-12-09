@@ -361,39 +361,65 @@ class ClipPipelineService : Service() {
                             discoveryEvidence = discoveryEvidence,
                             candidateKeyframes = candidateKeyframes
                         )
-                        val jsonStart = rankingReply.indexOf("[")
-                        val jsonEnd = rankingReply.lastIndexOf("]")
-                        if (jsonStart >= 0 && jsonEnd > jsonStart) {
-                            val rankings = JSONArray(rankingReply.substring(jsonStart, jsonEnd + 1))
-                            val parsed = mutableListOf<RawClipProposal>()
-                            for (i in 0 until rankings.length()) {
-                                val item = rankings.optJSONObject(i) ?: continue
-                                val id = item.optString("candidate_id", "")
-                                val window = candidateIds[id] ?: continue
-                                val hookValue = item.optDouble("hook_start_sec", Double.NaN)
-                                val hookMs = if (hookValue.isFinite()) (hookValue * 1000.0).toLong()
-                                    .takeIf { it in window.startMs..window.endMs } else null
-                                parsed += RawClipProposal(
+                        var parsedItems = AiResponseParser.parseRankingAndStoryboard(rankingReply)
+                        // Single-candidate fallback for smaller models (e.g. Qwen 3 0.6B) if batch JSON failed
+                        if (parsedItems.isEmpty()) {
+                            val fallbackItems = mutableListOf<ParsedAiCandidate>()
+                            for ((id, window) in candidateIds.entries.take(job.numClips.coerceAtMost(2))) {
+                                val singleTranscript = CueClipper.clipCuesToWindow(allCues, window.startMs, window.endMs)
+                                    .joinToString(" ") { "[${it.startUs / 1_000_000.0}s] ${it.word}" }
+                                val singleReply = runCatching {
+                                    brain.analyzeSingleCandidateStoryboard(
+                                        candidateId = id,
+                                        candidateContext = singleTranscript,
+                                        languageHint = captionLang.label,
+                                        imagePath = candidateKeyframes[id]
+                                    )
+                                }.getOrDefault("")
+                                fallbackItems += AiResponseParser.parseRankingAndStoryboard(singleReply)
+                            }
+                            parsedItems = fallbackItems
+                        }
+                        if (parsedItems.isNotEmpty()) {
+                            val parsed = parsedItems.mapNotNull { item ->
+                                val window = candidateIds[item.candidateId] ?: return@mapNotNull null
+                                val hookMs = item.hookStartSec?.let { (it * 1000.0).toLong() }
+                                    ?.takeIf { it in window.startMs..window.endMs }
+                                val sb = ClipStoryboard(
+                                    hookLine = item.hookLine,
+                                    hookContent = item.hookContent,
+                                    mainContent = item.mainContent,
+                                    ctaOrPayoff = item.payoff
+                                )
+                                val summaryText = item.summary.ifBlank {
+                                    listOf(item.hookContent, item.mainContent).filter { it.isNotBlank() }.joinToString(" -> ")
+                                        .ifBlank { "Selected candidate window." }
+                                }
+                                RawClipProposal(
                                     startMs = window.startMs,
                                     endMs = window.endMs,
-                                    hookHeadline = item.optString("hook_line", ""),
-                                    llmScore = item.optInt("score", window.score).coerceIn(0, 100),
-                                    summary = item.optString("summary", "Selected candidate window."),
-                                    whyViral = item.optString("reason", "Ranked from story, hook, visual and payoff evidence."),
-                                    hookStartMs = hookMs
+                                    hookHeadline = item.hookLine,
+                                    llmScore = (item.score ?: window.score).coerceIn(0, 100),
+                                    summary = summaryText,
+                                    whyViral = item.reason.ifBlank { "Ranked from story, hook, visual and payoff evidence." },
+                                    hookStartMs = hookMs,
+                                    storyboard = sb
                                 )
                             }
                             rawProposals += parsed
                             for (window in discoveredWindows.sortedByDescending { it.score }) {
                                 if (rawProposals.size >= job.numClips) break
                                 if (rawProposals.none { it.startMs == window.startMs }) {
+                                    val tx = CueClipper.clipCuesToWindow(allCues, window.startMs, window.endMs).joinToString(" ") { it.word }
+                                    val sb = AiResponseParser.buildDeterministicStoryboard(tx, window.evidence.joinToString(", "))
                                     rawProposals += RawClipProposal(
                                         startMs = window.startMs,
                                         endMs = window.endMs,
-                                        hookHeadline = "",
+                                        hookHeadline = sb.hookLine,
                                         llmScore = null,
-                                        summary = "Signal-ranked candidate window.",
-                                        whyViral = "LLM did not return this candidate; retained as a lower-confidence fallback."
+                                        summary = sb.mainContent.ifBlank { "Signal-ranked candidate window." },
+                                        whyViral = "Multi-signal fallback: ${window.evidence.joinToString(", ")}",
+                                        storyboard = sb
                                     )
                                 }
                             }
@@ -410,23 +436,18 @@ class ClipPipelineService : Service() {
                                 }
                             }
                             val hookReply = brain.generateHookOptions(hookContext, captionLang.label)
-                            val hookStart = hookReply.indexOf("[")
-                            val hookEnd = hookReply.lastIndexOf("]")
-                            if (hookStart >= 0 && hookEnd > hookStart) {
-                                val hookArray = JSONArray(hookReply.substring(hookStart, hookEnd + 1))
-                                val hookMap = mutableMapOf<String, List<String>>()
-                                for (i in 0 until hookArray.length()) {
-                                    val item = hookArray.optJSONObject(i) ?: continue
-                                    val opts = item.optJSONArray("options") ?: continue
-                                    hookMap[item.optString("candidate_id", "")] = (0 until opts.length()).mapNotNull { opts.optString(it).takeIf(String::isNotBlank) }
-                                }
-                                for (index in rawProposals.indices) {
-                                    val proposal = rawProposals[index]
-                                    val id = candidateIds.entries.firstOrNull { it.value.startMs == proposal.startMs }?.key ?: continue
-                                    val transcript = CueClipper.clipCuesToWindow(allCues, proposal.startMs, proposal.endMs).joinToString(" ") { it.word }
-                                    val selectedHook = HookOptionSelector.select(hookMap[id].orEmpty(), transcript)
-                                        ?: HookOptionSelector.fallbackFromTranscript(transcript)
-                                    if (selectedHook.isNotBlank()) rawProposals[index] = proposal.copy(hookHeadline = selectedHook)
+                            val hookMap = AiResponseParser.parseHookOptions(hookReply)
+                            for (index in rawProposals.indices) {
+                                val proposal = rawProposals[index]
+                                val id = candidateIds.entries.firstOrNull { it.value.startMs == proposal.startMs }?.key ?: continue
+                                val transcript = CueClipper.clipCuesToWindow(allCues, proposal.startMs, proposal.endMs).joinToString(" ") { it.word }
+                                val selectedHook = HookOptionSelector.select(hookMap[id].orEmpty() + listOfNotNull(proposal.hookHeadline.takeIf { it.isNotBlank() }), transcript)
+                                    ?: HookOptionSelector.fallbackFromTranscript(transcript)
+                                if (selectedHook.isNotBlank()) {
+                                    rawProposals[index] = proposal.copy(
+                                        hookHeadline = selectedHook,
+                                        storyboard = proposal.storyboard.copy(hookLine = selectedHook)
+                                    )
                                 }
                             }
                         }
@@ -444,13 +465,16 @@ class ClipPipelineService : Service() {
         if (rawProposals.isEmpty()) {
             cheapWindows.forEach { window ->
                 if (rawProposals.size >= job.numClips) return@forEach
+                val tx = CueClipper.clipCuesToWindow(allCues, window.startMs, window.endMs).joinToString(" ") { it.word }
+                val sb = AiResponseParser.buildDeterministicStoryboard(tx, window.evidence.joinToString(", "))
                 rawProposals += RawClipProposal(
                     startMs = window.startMs,
                     endMs = window.endMs,
-                    hookHeadline = if (job.customHookText.isNotBlank()) job.customHookText else "",
+                    hookHeadline = if (job.customHookText.isNotBlank()) job.customHookText else sb.hookLine,
                     llmScore = null,
-                    summary = "Candidate window ${window.startMs / 1000}s-${window.endMs / 1000}s.",
-                    whyViral = "Multi-signal ranking only: ${window.evidence.joinToString(", ").ifBlank { "no independent signal" }}"
+                    summary = sb.mainContent.ifBlank { "Candidate window ${window.startMs / 1000}s-${window.endMs / 1000}s." },
+                    whyViral = "Multi-signal ranking only: ${window.evidence.joinToString(", ").ifBlank { "no independent signal" }}",
+                    storyboard = sb
                 )
             }
         }
@@ -460,7 +484,14 @@ class ClipPipelineService : Service() {
             val transcript = CueClipper.clipCuesToWindow(allCues, proposal.startMs, proposal.endMs).joinToString(" ") { it.word }
             val grounded = HookOptionSelector.select(listOf(proposal.hookHeadline), transcript)
             val fallback = grounded ?: HookOptionSelector.fallbackFromTranscript(transcript)
-            if (fallback.isNotBlank()) rawProposals[index] = proposal.copy(hookHeadline = fallback)
+            if (fallback.isNotBlank()) {
+                val updatedSb = if (proposal.storyboard.hookContent.isBlank() && proposal.storyboard.mainContent.isBlank()) {
+                    AiResponseParser.buildDeterministicStoryboard(transcript).copy(hookLine = fallback)
+                } else {
+                    proposal.storyboard.copy(hookLine = fallback)
+                }
+                rawProposals[index] = proposal.copy(hookHeadline = fallback, storyboard = updatedSb)
+            }
         }
 
         val refinedClips = ClipBoundarySelector.refineAndSelectDistinct(
@@ -515,7 +546,8 @@ class ClipPipelineService : Service() {
                 viralScore = scored.totalScore,
                 summary = prop.summary,
                 whyViral = "${prop.whyViral} (${scored.reasonBreakdown})",
-                hashtags = "#Shorts #Viral #Trending #Reels"
+                hashtags = "#Shorts #Viral #Trending #Reels",
+                storyboard = prop.storyboard
             )
         }
 

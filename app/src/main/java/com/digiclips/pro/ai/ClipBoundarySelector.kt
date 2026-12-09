@@ -1,6 +1,7 @@
 package com.digiclips.pro.ai
 
 import com.digiclips.pro.audio.VadSpeechInterval
+import com.digiclips.pro.editor.ClipStoryboard
 
 data class RawClipProposal(
     val startMs: Long,
@@ -9,7 +10,8 @@ data class RawClipProposal(
     val llmScore: Int?,
     val summary: String,
     val whyViral: String,
-    val hookStartMs: Long? = null
+    val hookStartMs: Long? = null,
+    val storyboard: ClipStoryboard = ClipStoryboard()
 )
 
 object ClipBoundarySelector {

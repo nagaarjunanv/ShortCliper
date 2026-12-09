@@ -77,6 +77,14 @@ data class MotionKeyframe(
     val strength: Float = 0.10f
 )
 
+data class ClipStoryboard(
+    val hookLine: String = "",
+    val hookContent: String = "",
+    val mainContent: String = "",
+    val ctaOrPayoff: String = "",
+    val visualCue: String = ""
+)
+
 data class ClipEditorState(
     val sourceUriString: String = "",
     val clipTitle: String = "Viral Clip #1",
@@ -145,5 +153,6 @@ data class GeneratedClipCandidate(
     val viralScore: Int,
     val summary: String,
     val whyViral: String,
-    val hashtags: String
+    val hashtags: String,
+    val storyboard: ClipStoryboard = ClipStoryboard()
 )
