@@ -31,6 +31,7 @@ fun HistoryScreen(
     onDeleteAll: () -> Unit,
     onBack: () -> Unit
 ) {
+    val c = StudioTheme.colors
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var expandedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val allSelected = runs.isNotEmpty() && selectedIds.size == runs.size

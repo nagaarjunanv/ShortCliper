@@ -8,6 +8,7 @@ data class BrandPreset(
     val id: String,
     val name: String,
     val logoUriString: String = "",
+    val logoShape: BrandLogoShape = BrandLogoShape.SQUARE,
     val logoCorner: FacecamCorner = FacecamCorner.TOP_LEFT,
     val logoScale: Float = 1.0f,
     val logoOpacity: Float = 0.92f,
@@ -59,6 +60,7 @@ object BrandKitSerializer {
                 put("id", p.id)
                 put("name", p.name)
                 put("logoUriString", p.logoUriString)
+                put("logoShape", p.logoShape.name)
                 put("logoCorner", p.logoCorner.name)
                 put("logoScale", p.logoScale.toDouble())
                 put("logoOpacity", p.logoOpacity.toDouble())

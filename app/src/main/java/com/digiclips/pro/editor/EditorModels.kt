@@ -17,6 +17,11 @@ enum class FacecamCorner(val label: String) {
     BOTTOM_RIGHT("Bottom-Right")
 }
 
+enum class BrandLogoShape(val label: String) {
+    SQUARE("Square"),
+    CIRCLE("Circle")
+}
+
 enum class WatermarkMode(val label: String) {
     NONE("Off"),
     CORNER("Corner Tag"),
@@ -63,6 +68,7 @@ enum class VideoFilterPreset(val label: String) {
 }
 
 enum class MotionKeyframeType(val label: String) {
+    ZOOM_IN("Zoom In"),
     PUNCH_IN("Punch-In"),
     ZOOM_OUT("Zoom Out"),
     SHAKE("Impact Shake")
@@ -136,6 +142,7 @@ data class ClipEditorState(
     val filterPreset: VideoFilterPreset = VideoFilterPreset.NORMAL,
     // Brand Studio fields
     val brandLogoUriString: String = "",
+    val brandLogoShape: BrandLogoShape = BrandLogoShape.SQUARE,
     val brandLogoCorner: FacecamCorner = FacecamCorner.TOP_LEFT,
     val brandLogoScale: Float = 1.0f,
     val brandLogoOpacity: Float = 0.92f,

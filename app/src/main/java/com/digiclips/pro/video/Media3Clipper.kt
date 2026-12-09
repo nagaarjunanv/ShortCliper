@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -50,6 +51,7 @@ import com.digiclips.pro.editor.CanvasLayoutMode
 import com.digiclips.pro.editor.CaptionAnimation
 import com.digiclips.pro.editor.ClipEditorState
 import com.digiclips.pro.editor.FacecamCorner
+import com.digiclips.pro.editor.BrandLogoShape
 import com.digiclips.pro.editor.MotionKeyframe
 import com.digiclips.pro.editor.MotionKeyframeType
 import com.digiclips.pro.editor.VideoFilterPreset
@@ -323,6 +325,11 @@ class Media3Clipper(private val context: Context) {
                 val duration = active.durationMs.coerceAtLeast(1L).toFloat()
                 val progress = ((timeMs - active.timeMs) / duration).coerceIn(0f, 1f)
                 when (active.type) {
+                    MotionKeyframeType.ZOOM_IN -> {
+                        val amount = active.strength.coerceIn(0.02f, 0.25f)
+                        val scale = 1f + amount * progress
+                        matrix.postScale(scale, scale)
+                    }
                     MotionKeyframeType.PUNCH_IN -> {
                         val amount = active.strength.coerceIn(0.02f, 0.22f)
                         val scale = 1f + amount * (1f - progress) * (1f - progress)
@@ -451,10 +458,11 @@ class Media3Clipper(private val context: Context) {
                     textPaint.alpha = 255
                 }
 
-                // Brand Logo
+                // Brand Logo (supports Square or Circle shape + size scale)
                 if (logoBitmap != null && !logoBitmap.isRecycled) {
                     val targetW = w * 0.14f * state.brandLogoScale.coerceIn(0.4f, 2.0f)
-                    val targetH = targetW * (logoBitmap.height.toFloat() / logoBitmap.width.coerceAtLeast(1))
+                    val isCircle = state.brandLogoShape == BrandLogoShape.CIRCLE
+                    val targetH = if (isCircle) targetW else targetW * (logoBitmap.height.toFloat() / logoBitmap.width.coerceAtLeast(1))
                     val marginX = w * 0.05f
                     val marginY = h * 0.06f
                     val left = when (state.brandLogoCorner) {
@@ -466,7 +474,16 @@ class Media3Clipper(private val context: Context) {
                         FacecamCorner.BOTTOM_LEFT, FacecamCorner.BOTTOM_RIGHT -> h - marginY - targetH
                     }
                     bitmapPaint.alpha = (state.brandLogoOpacity.coerceIn(0.1f, 1.0f) * 255).toInt()
-                    canvas.drawBitmap(logoBitmap, null, RectF(left, top, left + targetW, top + targetH), bitmapPaint)
+                    val dst = RectF(left, top, left + targetW, top + targetH)
+                    if (isCircle) {
+                        canvas.save()
+                        val clip = Path().apply { addOval(dst, Path.Direction.CW) }
+                        canvas.clipPath(clip)
+                        canvas.drawBitmap(logoBitmap, null, dst, bitmapPaint)
+                        canvas.restore()
+                    } else {
+                        canvas.drawBitmap(logoBitmap, null, dst, bitmapPaint)
+                    }
                 }
 
                 // Brand Handle / Text

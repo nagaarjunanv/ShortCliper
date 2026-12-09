@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.digiclips.pro.editor.BrandKitRepository
+import com.digiclips.pro.editor.BrandLogoShape
 import com.digiclips.pro.editor.BrandPreset
 import com.digiclips.pro.editor.FacecamCorner
 import com.digiclips.pro.editor.WatermarkMode
@@ -145,14 +146,16 @@ fun BrandStudioScreen(
                             FacecamCorner.BOTTOM_LEFT -> Alignment.BottomStart
                             FacecamCorner.BOTTOM_RIGHT -> Alignment.BottomEnd
                         }
+                        val isCircleLogo = activePreset.logoShape == BrandLogoShape.CIRCLE
                         Image(
                             bitmap = logoBitmap,
                             contentDescription = "Brand Logo",
-                            contentScale = ContentScale.Fit,
+                            contentScale = if (isCircleLogo) ContentScale.Crop else ContentScale.Fit,
                             modifier = Modifier
                                 .align(align)
                                 .padding(10.dp)
                                 .size((34 * activePreset.logoScale).dp)
+                                .clip(if (isCircleLogo) CircleShape else RoundedCornerShape(4.dp))
                                 .alpha(activePreset.logoOpacity)
                         )
                     }
@@ -253,6 +256,17 @@ fun BrandStudioScreen(
                             }
                         }
                     }
+                    Text("Logo Shape", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BrandLogoShape.entries.forEach { shape ->
+                            FilterChip(
+                                selected = activePreset.logoShape == shape,
+                                onClick = { activePreset = activePreset.copy(logoShape = shape) },
+                                label = { Text(shape.label, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                    Text("Corner Position", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FacecamCorner.entries.forEach { corner ->
                             FilterChip(

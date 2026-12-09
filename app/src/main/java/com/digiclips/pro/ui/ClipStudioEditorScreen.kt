@@ -137,6 +137,7 @@ fun ClipStudioEditorScreen(
         }
     }
     var isPlaying by remember { mutableStateOf(true) }
+    var showExportPreview by remember { mutableStateOf(false) }
     var currentPosMs by remember { mutableLongStateOf(state.startMs) }
 
     DisposableEffect(exoPlayer, blurBgPlayer) {
@@ -203,6 +204,10 @@ fun ClipStudioEditorScreen(
         val dur = activeKf.durationMs.coerceAtLeast(1L).toFloat()
         val p = ((relClipMs - activeKf.timeMs) / dur).coerceIn(0f, 1f)
         when (activeKf.type) {
+            MotionKeyframeType.ZOOM_IN -> {
+                val amt = activeKf.strength.coerceIn(0.02f, 0.25f)
+                kfScale = 1f + amt * p
+            }
             MotionKeyframeType.PUNCH_IN -> kfScale = 1f + activeKf.strength.coerceIn(0.02f, 0.22f) * (1f - p) * (1f - p)
             MotionKeyframeType.ZOOM_OUT -> {
                 val amt = activeKf.strength.coerceIn(0.02f, 0.22f)
@@ -235,13 +240,22 @@ fun ClipStudioEditorScreen(
                     }
                 },
                 actions = {
+                    OutlinedButton(
+                        onClick = { showExportPreview = true },
+                        enabled = !isExporting && state.sourceUriString.isNotBlank(),
+                        border = BorderStroke(1.dp, sc.border),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = sc.textPrimary),
+                        modifier = Modifier.padding(end = 6.dp)
+                    ) {
+                        Text("Preview", fontWeight = FontWeight.SemiBold)
+                    }
                     Button(
                         onClick = { onExport(state, editableCues) },
                         enabled = !isExporting && state.sourceUriString.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = sc.accent),
+                        colors = ButtonDefaults.buttonColors(containerColor = sc.accent, contentColor = Color.White),
                         modifier = Modifier.padding(end = 8.dp)
                     ) {
-                        Text(if (isExporting) "Exporting..." else "Save & Export", fontWeight = FontWeight.Bold)
+                        Text(if (isExporting) "Exporting..." else "Export", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
             )
@@ -460,14 +474,16 @@ fun ClipStudioEditorScreen(
                             FacecamCorner.BOTTOM_LEFT -> Alignment.BottomStart
                             FacecamCorner.BOTTOM_RIGHT -> Alignment.BottomEnd
                         }
+                        val isCircleLogo = state.brandLogoShape == BrandLogoShape.CIRCLE
                         Image(
                             bitmap = logoBitmap,
                             contentDescription = "Brand Logo",
-                            contentScale = ContentScale.Fit,
+                            contentScale = if (isCircleLogo) ContentScale.Crop else ContentScale.Fit,
                             modifier = Modifier
                                 .align(align)
                                 .padding(6.dp)
                                 .size((22 * state.brandLogoScale).dp)
+                                .clip(if (isCircleLogo) CircleShape else RoundedCornerShape(3.dp))
                                 .alpha(state.brandLogoOpacity)
                         )
                     }
@@ -1021,6 +1037,17 @@ fun ClipStudioEditorScreen(
                             }
                         }
                         if (state.brandLogoUriString.isNotBlank()) {
+                            Text("Logo Shape", color = sc.textSecondary, style = MaterialTheme.typography.labelSmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                BrandLogoShape.entries.forEach { shape ->
+                                    FilterChip(
+                                        selected = state.brandLogoShape == shape,
+                                        onClick = { state = state.copy(brandLogoShape = shape) },
+                                        label = { Text(shape.label, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                            Text("Corner", color = sc.textSecondary, style = MaterialTheme.typography.labelSmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 FacecamCorner.entries.forEach { corner ->
                                     FilterChip(
@@ -1090,4 +1117,106 @@ fun ClipStudioEditorScreen(
             }
         }
     }
+
+    if (showExportPreview) {
+        AlertDialog(
+            onDismissRequest = { showExportPreview = false },
+            containerColor = sc.surface,
+            title = {
+                Text("Before Export Preview", color = sc.textPrimary, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        modifier = Modifier
+                            .width(170.dp)
+                            .height(290.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.Black)
+                            .border(1.dp, sc.border, RoundedCornerShape(14.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AndroidView(
+                            factory = { ctx ->
+                                PlayerView(ctx).apply {
+                                    useController = false
+                                    player = exoPlayer
+                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                }
+                            },
+                            update = { if (it.player !== exoPlayer) it.player = exoPlayer },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = kfScale
+                                    scaleY = kfScale
+                                    translationX = kfTx
+                                    translationY = kfTy
+                                }
+                        )
+                        if (logoBitmap != null) {
+                            val isCircle = state.brandLogoShape == BrandLogoShape.CIRCLE
+                            val align = when (state.brandLogoCorner) {
+                                FacecamCorner.TOP_LEFT -> Alignment.TopStart
+                                FacecamCorner.TOP_RIGHT -> Alignment.TopEnd
+                                FacecamCorner.BOTTOM_LEFT -> Alignment.BottomStart
+                                FacecamCorner.BOTTOM_RIGHT -> Alignment.BottomEnd
+                            }
+                            Image(
+                                bitmap = logoBitmap,
+                                contentDescription = "Logo",
+                                contentScale = if (isCircle) ContentScale.Crop else ContentScale.Fit,
+                                modifier = Modifier
+                                    .align(align)
+                                    .padding(8.dp)
+                                    .size((24 * state.brandLogoScale).dp)
+                                    .clip(if (isCircle) CircleShape else RoundedCornerShape(3.dp))
+                                    .alpha(state.brandLogoOpacity)
+                            )
+                        }
+                        if (state.hookBannerEnabled && state.hookText.isNotBlank()) {
+                            Text(
+                                state.hookText,
+                                color = Color(state.hookTextColorHex),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Black,
+                                modifier = Modifier.align(Alignment.TopCenter).padding(top = 18.dp, start = 8.dp, end = 8.dp)
+                            )
+                        }
+                        if (state.brandText.isNotBlank()) {
+                            Text(
+                                state.brandText,
+                                color = Color(state.brandTextColorHex),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        "${state.layoutMode.label} · ${state.resolution.label} · ${(state.endMs - state.startMs) / 1000}s · ${state.motionKeyframes.size} Keyframe(s)",
+                        color = sc.textSecondary,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showExportPreview = false
+                        onExport(state, editableCues)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = sc.accent, contentColor = Color.White)
+                ) {
+                    Text("Confirm & Export", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportPreview = false }) {
+                    Text("Back to Edit", color = sc.textPrimary)
+                }
+            }
+        )
+    }
+
 }
