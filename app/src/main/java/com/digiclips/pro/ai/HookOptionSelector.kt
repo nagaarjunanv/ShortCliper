@@ -1,5 +1,6 @@
 package com.digiclips.pro.ai
 
+import com.digiclips.pro.editor.HookVariety
 /** Rejects generic/clickbait hooks and selects a punchy option grounded in the clip text. */
 object HookOptionSelector {
     private val genericBlocked = listOf(
@@ -56,4 +57,22 @@ object HookOptionSelector {
         .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
         .split(Regex("\\s+"))
         .filter { it.length > 1 }
+
+    fun detectBestVariety(transcript: String, evidence: String = "", aiSummary: String = ""): HookVariety {
+        val text = "${transcript.lowercase()} ${evidence.lowercase()} ${aiSummary.lowercase()}"
+        return when {
+            listOf("haha", "lol", "laugh", "comedy", "funny", "joke", "roast", "smile").any { text.contains(it) } ->
+                HookVariety.COMEDY_REACTION
+            listOf("mass", "goosebumps", "vera", "semma", "thala", "hype", "audio burst", "action", "bgm").any { text.contains(it) } ->
+                HookVariety.MASS_HYPE
+            listOf("emotional", "cry", "tears", "love", "amma", "appa", "heart", "touching", "story").any { text.contains(it) } ->
+                HookVariety.EMOTIONAL_STORY
+            text.contains("?") || listOf("would you", "which", "debate", "agree", "enna").any { text.contains(it) } ->
+                HookVariety.QUESTION_HOOK
+            listOf("secret", "truth", "fact", "never", "always", "hack", "mistake", "rule").any { text.contains(it) } ->
+                HookVariety.BOLD_CLAIM
+            else -> HookVariety.CURIOSITY_GAP
+        }
+    }
+
 }

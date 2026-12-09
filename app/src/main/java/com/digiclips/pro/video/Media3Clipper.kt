@@ -53,7 +53,9 @@ import com.digiclips.pro.editor.ClipEditorState
 import com.digiclips.pro.editor.FacecamCorner
 import com.digiclips.pro.editor.BrandLogoShape
 import com.digiclips.pro.editor.MotionKeyframe
-import com.digiclips.pro.editor.MotionKeyframeType
+import com.digiclips.pro.editor.NormalizedCropRect
+import com.digiclips.pro.editor.MotionKeyframe
+import com.digiclips.pro.editor.NormalizedCropRectType
 import com.digiclips.pro.editor.VideoFilterPreset
 import com.digiclips.pro.editor.WatermarkMode
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -197,33 +199,42 @@ class Media3Clipper(private val context: Context) {
             }
 
             state.isVertical916 && state.layoutMode == CanvasLayoutMode.GAMING_SPLIT -> {
-                val topH = (outH * state.gamingTopSplitRatio.coerceIn(0.25f, 0.55f)).toInt()
+                val topH = (outH * state.gamingTopSplitRatio.coerceIn(0.25f, 0.60f)).toInt()
                 val botH = outH - topH
+                val humanTargetH = if (state.gamingHumanOnTop) topH else botH
+                val gameTargetH = if (state.gamingHumanOnTop) botH else topH
+
+                fun toMedia3Crop(r: NormalizedCropRect): Crop {
+                    val l = (r.left.coerceIn(0f, 0.90f) * 2f - 1f)
+                    val ri = (r.right.coerceIn((r.left + 0.08f).coerceAtMost(1f), 1f) * 2f - 1f)
+                    val b = (1f - r.bottom.coerceIn((r.top + 0.08f).coerceAtMost(1f), 1f) * 2f)
+                    val t = (1f - r.top.coerceIn(0f, 0.90f) * 2f)
+                    return Crop(l.coerceIn(-1f, 0.95f), ri.coerceIn(-0.95f, 1f), b.coerceIn(-1f, 0.95f), t.coerceIn(-0.95f, 1f))
+                }
+
                 val gameEffects = speedAndFilterEffects + listOf(
-                    Presentation.createForWidthAndHeight(outW, botH, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
-                ) + listOfNotNull(buildMotionEffect(state.motionKeyframes))
+                    toMedia3Crop(state.gamingGameRect),
+                    Presentation.createForWidthAndHeight(outW, gameTargetH, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
+                ) + listOfNotNull(buildMotionEffect(state.motionKeyframes)) + (if (!state.gamingHumanOnTop) listOfNotNull(captionOverlay) else emptyList())
                 val gameItem = EditedMediaItem.Builder(baseClip)
                     .setEffects(Effects(audioProcessors, gameEffects))
                     .build()
 
-                val camCrop = when (state.facecamCorner) {
-                    FacecamCorner.TOP_LEFT -> Crop(-1f, -0.35f, 0.25f, 1f)
-                    FacecamCorner.TOP_RIGHT -> Crop(0.35f, 1f, 0.25f, 1f)
-                    FacecamCorner.BOTTOM_LEFT -> Crop(-1f, -0.35f, -1f, -0.25f)
-                    FacecamCorner.BOTTOM_RIGHT -> Crop(0.35f, 1f, -1f, -0.25f)
-                }
                 val camEffects = speedAndFilterEffects + listOf(
-                    camCrop,
-                    Presentation.createForWidthAndHeight(outW, topH, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
-                ) + listOfNotNull(captionOverlay)
+                    toMedia3Crop(state.gamingHumanRect),
+                    Presentation.createForWidthAndHeight(outW, humanTargetH, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
+                ) + (if (state.gamingHumanOnTop) listOfNotNull(captionOverlay) else emptyList())
                 val camItem = EditedMediaItem.Builder(baseClip)
                     .setRemoveAudio(true)
                     .setEffects(Effects(emptyList(), camEffects))
                     .build()
 
+                val topItem = if (state.gamingHumanOnTop) camItem else gameItem
+                val botItem = if (state.gamingHumanOnTop) gameItem else camItem
+
                 Composition.Builder(
-                    EditedMediaItemSequence.Builder(camItem).build(),
-                    EditedMediaItemSequence.Builder(gameItem).build()
+                    EditedMediaItemSequence.Builder(topItem).build(),
+                    EditedMediaItemSequence.Builder(botItem).build()
                 ).setVideoCompositorSettings(object : VideoCompositorSettings {
                     override fun getOutputSize(inputSizes: MutableList<Size>): Size = Size(outW, outH)
                     override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {

@@ -20,6 +20,10 @@ android {
             abiFilters += listOf("arm64-v8a")
         }
 
+        androidResources {
+            localeFilters += listOf("en", "ta", "hi")
+        }
+
         chaquopy {
             defaultConfig {
                 version = "3.11"
@@ -68,6 +72,21 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+        resources {
+            excludes += setOf(
+                "META-INF/*.kotlin_module",
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "META-INF/*.version"
+            )
+        }
     }
 
     testOptions {

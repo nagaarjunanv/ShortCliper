@@ -12,7 +12,8 @@ data class RawClipProposal(
     val summary: String,
     val whyViral: String,
     val hookStartMs: Long? = null,
-    val storyboard: com.digiclips.pro.editor.ClipStoryboard = com.digiclips.pro.editor.ClipStoryboard()
+    val storyboard: com.digiclips.pro.editor.ClipStoryboard = com.digiclips.pro.editor.ClipStoryboard(),
+    val hookVariety: com.digiclips.pro.editor.HookVariety? = null
 )
 
 object ClipBoundarySelector {

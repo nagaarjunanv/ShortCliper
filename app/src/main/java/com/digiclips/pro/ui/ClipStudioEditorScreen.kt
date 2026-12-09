@@ -170,26 +170,177 @@ fun ClipStudioEditorScreen(
     }
 
     if (showGamingDialog) {
+        var drawHumanMode by remember { mutableStateOf(true) }
+        var draftHuman by remember { mutableStateOf(state.gamingHumanRect) }
+        var draftGame by remember { mutableStateOf(state.gamingGameRect) }
+        var draftHumanOnTop by remember { mutableStateOf(state.gamingHumanOnTop) }
+        var draftSplit by remember { mutableStateOf(state.gamingTopSplitRatio) }
+
         AlertDialog(
             onDismissRequest = { showGamingDialog = false },
-            title = { Text("Gaming Split Cropper (16:9)", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("1. Streamer Facecam Corner (Top ${(state.gamingTopSplitRatio * 100).toInt()}%)")
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FacecamCorner.entries.forEach { corner ->
-                            FilterChip(
-                                selected = state.facecamCorner == corner,
-                                onClick = { state = state.copy(facecamCorner = corner) },
-                                label = { Text(corner.label) }
-                            )
-                        }
-                    }
-                    Text("2. Top/Bottom Split: ${(state.gamingTopSplitRatio * 100).toInt()}% / ${100 - (state.gamingTopSplitRatio * 100).toInt()}%")
-                    Slider(value = state.gamingTopSplitRatio, onValueChange = { state = state.copy(gamingTopSplitRatio = it) }, valueRange = 0.25f..0.55f)
+            containerColor = sc.surface,
+            title = {
+                Column {
+                    Text("Gaming Split Cropper (16:9)", color = sc.textPrimary, fontWeight = FontWeight.Bold)
+                    Text("Drag or resize Human Facecam & Game areas", color = sc.textSecondary, style = MaterialTheme.typography.labelSmall)
                 }
             },
-            confirmButton = { Button(onClick = { showGamingDialog = false }) { Text("Apply Gaming Layout") } }
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = drawHumanMode,
+                            onClick = { drawHumanMode = true },
+                            label = { Text("1. Draw Human Cam", fontSize = 11.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = !drawHumanMode,
+                            onClick = { drawHumanMode = false },
+                            label = { Text("2. Draw Game Area", fontSize = 11.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // Interactive 16:9 Video Frame with HUMAN (Cyan) & GAME (Green) boxes
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black)
+                            .border(1.dp, sc.border, RoundedCornerShape(10.dp))
+                    ) {
+                        val boxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                        val boxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+
+                        AndroidView(
+                            factory = { ctx -> PlayerView(ctx).apply { useController = false; player = exoPlayer } },
+                            update = { if (it.player !== exoPlayer) it.player = exoPlayer },
+                            modifier = Modifier.fillMaxSize()
+                        )
+
+                        @Composable
+                        fun CropBoxOverlay(
+                            label: String,
+                            rect: NormalizedCropRect,
+                            boxColor: Color,
+                            active: Boolean,
+                            onUpdate: (NormalizedCropRect) -> Unit
+                        ) {
+                            val leftPx = (rect.left * boxW).roundToInt()
+                            val topPx = (rect.top * boxH).roundToInt()
+                            val wDp = with(androidx.compose.ui.platform.LocalDensity.current) { ((rect.right - rect.left) * boxW).toDp() }
+                            val hDp = with(androidx.compose.ui.platform.LocalDensity.current) { ((rect.bottom - rect.top) * boxH).toDp() }
+
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(leftPx, topPx) }
+                                    .size(wDp, hDp)
+                                    .background(boxColor.copy(alpha = if (active) 0.22f else 0.10f))
+                                    .border(if (active) 2.dp else 1.5.dp, boxColor)
+                                    .pointerInput(active) {
+                                        if (!active) return@pointerInput
+                                        detectDragGestures { change, drag ->
+                                            change.consume()
+                                            val dx = drag.x / boxW
+                                            val dy = drag.y / boxH
+                                            val curW = (rect.right - rect.left).coerceAtLeast(0.12f)
+                                            val curH = (rect.bottom - rect.top).coerceAtLeast(0.15f)
+                                            val nl = (rect.left + dx).coerceIn(0f, 1f - curW)
+                                            val nt = (rect.top + dy).coerceIn(0f, 1f - curH)
+                                            onUpdate(NormalizedCropRect(nl, nt, nl + curW, nt + curH))
+                                        }
+                                    }
+                            ) {
+                                Text(
+                                    label,
+                                    color = Color.Black,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(3.dp)
+                                        .background(boxColor, RoundedCornerShape(4.dp))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                                if (active) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(16.dp)
+                                            .background(Color.White, CircleShape)
+                                            .border(2.dp, boxColor, CircleShape)
+                                            .pointerInput(Unit) {
+                                                detectDragGestures { change, drag ->
+                                                    change.consume()
+                                                    val nr = (rect.right + drag.x / boxW).coerceIn(rect.left + 0.14f, 1f)
+                                                    val nb = (rect.bottom + drag.y / boxH).coerceIn(rect.top + 0.16f, 1f)
+                                                    onUpdate(rect.copy(right = nr, bottom = nb))
+                                                }
+                                            }
+                                    )
+                                }
+                            }
+                        }
+
+                        CropBoxOverlay("GAME", draftGame, Color(0xFF22C55E), !drawHumanMode) { draftGame = it }
+                        CropBoxOverlay("HUMAN", draftHuman, Color(0xFF06B6D4), drawHumanMode) { draftHuman = it }
+                    }
+
+                    // Quick Presets
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AssistChip(onClick = { draftHuman = NormalizedCropRect(0.02f, 0.54f, 0.34f, 0.96f) }, label = { Text("Cam Bottom-Left", fontSize = 10.sp) })
+                        AssistChip(onClick = { draftHuman = NormalizedCropRect(0.02f, 0.04f, 0.34f, 0.46f) }, label = { Text("Cam Top-Left", fontSize = 10.sp) })
+                        AssistChip(onClick = { draftHuman = NormalizedCropRect(0.66f, 0.04f, 0.98f, 0.46f) }, label = { Text("Cam Top-Right", fontSize = 10.sp) })
+                        AssistChip(onClick = { draftGame = NormalizedCropRect(0.18f, 0.02f, 0.88f, 0.98f) }, label = { Text("Center Game", fontSize = 10.sp) })
+                    }
+
+                    // Stack direction
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = draftHumanOnTop,
+                            onClick = { draftHumanOnTop = true },
+                            label = { Text("Human Top / Game Bottom", fontSize = 10.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = !draftHumanOnTop,
+                            onClick = { draftHumanOnTop = false },
+                            label = { Text("Game Top / Human Bottom", fontSize = 10.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Text(
+                        "Top Box Height: ${(draftSplit * 100).toInt()}% | Bottom Box: ${100 - (draftSplit * 100).toInt()}%",
+                        color = sc.textSecondary,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    Slider(value = draftSplit, onValueChange = { draftSplit = it }, valueRange = 0.25f..0.60f)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        state = state.copy(
+                            gamingHumanRect = draftHuman,
+                            gamingGameRect = draftGame,
+                            gamingHumanOnTop = draftHumanOnTop,
+                            gamingTopSplitRatio = draftSplit
+                        )
+                        showGamingDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = sc.accent, contentColor = Color.White)
+                ) {
+                    Text("Apply Gaming Layout", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showGamingDialog = false }) {
+                    Text("Cancel", color = sc.textPrimary)
+                }
+            }
         )
     }
 
@@ -876,6 +1027,23 @@ fun ClipStudioEditorScreen(
                             Switch(checked = state.hookBannerEnabled, onCheckedChange = { state = state.copy(hookBannerEnabled = it) })
                         }
                         OutlinedTextField(value = state.hookText, onValueChange = { state = state.copy(hookText = it) }, label = { Text("Hook Headline") }, modifier = Modifier.fillMaxWidth())
+                        Text("Hook Variety (Auto-Matched to Video Vibe)", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall)
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HookVariety.entries.forEach { variety ->
+                                FilterChip(
+                                    selected = state.hookVariety == variety,
+                                    onClick = {
+                                        state = state.copy(
+                                            hookVariety = variety,
+                                            hookTextColorHex = variety.defaultTextColorHex,
+                                            hookBgColorHex = variety.defaultBgColorHex,
+                                            showHookBackground = variety.defaultShowBg
+                                        )
+                                    },
+                                    label = { Text(variety.label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Show background behind hook text", color = sc.textSecondary)
                             Switch(checked = state.showHookBackground, onCheckedChange = { state = state.copy(showHookBackground = it) })

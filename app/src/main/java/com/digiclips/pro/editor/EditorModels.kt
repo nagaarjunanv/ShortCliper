@@ -44,7 +44,7 @@ enum class CaptionLanguage(val label: String, val whisperCode: String) {
 enum class CaptionFont(val label: String, val assetFile: String) {
     INTER_BLACK("Inter Black (Viral Bold)", "fonts/Inter-Black.otf"),
     INTER_EXTRABOLD("Inter ExtraBold (Clean)", "fonts/Inter-ExtraBold.otf"),
-    NOTO_SANS("Noto Sans Bold", "fonts/NotoSans-Bold.ttf"),
+    NOTO_SANS("Clean Sans Bold", "fonts/Inter-Black.otf"),
     NOTO_TAMIL("Noto Sans Tamil Bold", "fonts/NotoSansTamil-Bold.ttf"),
     NOTO_DEVANAGARI("Noto Sans Hindi/Devanagari", "fonts/NotoSansDevanagari-Bold.ttf")
 }
@@ -72,6 +72,28 @@ enum class MotionKeyframeType(val label: String) {
     PUNCH_IN("Punch-In"),
     ZOOM_OUT("Zoom Out"),
     SHAKE("Impact Shake")
+}
+
+
+data class NormalizedCropRect(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
+)
+
+enum class HookVariety(
+    val label: String,
+    val defaultTextColorHex: Long,
+    val defaultBgColorHex: Long,
+    val defaultShowBg: Boolean
+) {
+    CURIOSITY_GAP("Curiosity / Mystery", 0xFFFACC15, 0xFF141414, false),
+    COMEDY_REACTION("Comedy / Laugh", 0xFF4ADE80, 0xFF0F172A, true),
+    MASS_HYPE("Mass / Hype", 0xFFEF4444, 0xFF141414, true),
+    EMOTIONAL_STORY("Emotional / Story", 0xFF38BDF8, 0xFF0F172A, true),
+    BOLD_CLAIM("Bold Claim / Fact", 0xFFFFFFFF, 0xFF4F46E5, true),
+    QUESTION_HOOK("Question / Debate", 0xFFF472B6, 0xFF1E1B4B, true)
 }
 
 data class MotionKeyframe(
@@ -108,12 +130,16 @@ data class ClipEditorState(
     val blurRadius: Float = 16f,
     val fillBgColorHex: Long = 0xFF000000,
     val facecamCorner: FacecamCorner = FacecamCorner.TOP_LEFT,
-    val gamingTopSplitRatio: Float = 0.42f,
+    val gamingTopSplitRatio: Float = 0.44f,
+    val gamingHumanOnTop: Boolean = true,
+    val gamingHumanRect: NormalizedCropRect = NormalizedCropRect(0.02f, 0.06f, 0.36f, 0.48f),
+    val gamingGameRect: NormalizedCropRect = NormalizedCropRect(0.18f, 0.02f, 0.88f, 0.98f),
     val faceTrackCenterX: Float = 0.5f,
     val pipCorner: FacecamCorner = FacecamCorner.TOP_RIGHT,
     val pipScale: Float = 0.34f,
     val resolution: ExportResolution = ExportResolution.HD_720,
     val hookBannerEnabled: Boolean = true,
+    val hookVariety: HookVariety = HookVariety.CURIOSITY_GAP,
     val hookText: String = "WAIT FOR THE END! 😱🔥",
     val hookFont: CaptionFont = CaptionFont.INTER_BLACK,
     val hookBgColorHex: Long = 0xFF141414,

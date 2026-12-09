@@ -530,6 +530,8 @@ class ClipPipelineService : Service() {
                 clipEndMs = prop.endMs
             )
             val faceCenter = VisualSignalExtractor.estimateFaceCenterX(visualResult.faceSamples, prop.startMs, prop.endMs) ?: 0.5f
+            val clipTx = CueClipper.clipCuesToWindow(allCues, prop.startMs, prop.endMs).joinToString(" ") { it.word }
+            val matchedVariety = prop.hookVariety ?: HookOptionSelector.detectBestVariety(clipTx, prop.whyViral, prop.summary)
             val baseState = ClipEditorState(
                 sourceUriString = targetUri.toString(),
                 clipTitle = "Viral Clip #${idx + 1}",
@@ -544,6 +546,10 @@ class ClipPipelineService : Service() {
                 isVertical916 = job.isVertical916,
                 resolution = resolution,
                 hookBannerEnabled = job.hookEnabled,
+                hookVariety = matchedVariety,
+                hookTextColorHex = matchedVariety.defaultTextColorHex,
+                hookBgColorHex = matchedVariety.defaultBgColorHex,
+                showHookBackground = matchedVariety.defaultShowBg,
                 hookText = job.customHookText.ifBlank { prop.hookHeadline.ifBlank { "WAIT FOR IT" } },
                 captionsEnabled = job.captionsEnabled,
                 captionLanguage = captionLang,
