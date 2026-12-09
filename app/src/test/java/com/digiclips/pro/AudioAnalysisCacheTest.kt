@@ -8,10 +8,11 @@ import com.digiclips.pro.video.WordCue
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import kotlin.io.path.createTempDirectory
 
 class AudioAnalysisCacheTest {
     @Test fun audioAnalysisRoundTripsAndFingerprintChangesWithSourceVersion() {
-        val dir = createTempDir(prefix = "audio-cache-test")
+        val dir = createTempDirectory(prefix = "audio-cache-test").toFile()
         val source = File(dir, "source.mp4").apply { writeBytes(ByteArray(128)) }
         try {
             val key = AudioAnalysisCache.fingerprint("file://${source.absolutePath}", source, 60_000L, "ta", "model-a")
