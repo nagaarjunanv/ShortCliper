@@ -68,6 +68,10 @@ object HighlightDiscovery {
         }
         if (seeds.isEmpty()) seeds += durationMs / 2L
 
+        val hasReplay = externalSignals.any { it.kind == "replay" }
+        val hasVisualMotion = externalSignals.any { it.kind == "visual_motion" }
+        val hasFaceReaction = externalSignals.any { it.kind == "face_reaction" }
+
         val allUniqueSeeds = seeds.distinct().sorted()
         val uniqueSeeds = if (allUniqueSeeds.size <= 120) allUniqueSeeds else
             (0 until 120).map { allUniqueSeeds[(it.toLong() * (allUniqueSeeds.size - 1) / 119L).toInt()] }.distinct()
@@ -79,11 +83,14 @@ object HighlightDiscovery {
             var weights = 0f
 
             val overlapping = externalSignals.filter { it.endMs > start && it.startMs < end }
-            val replay = overlapping.filter { it.kind == "replay" }
-            if (replay.isNotEmpty()) {
-                val value = replay.maxOf { it.strength.coerceIn(0f, 1f) * it.confidence.coerceIn(0f, 1f) }
-                weighted += value * 0.25f; weights += 0.25f
-                evidence += "Replay-interest signal"
+            if (hasReplay) {
+                weights += 0.25f
+                val replay = overlapping.filter { it.kind == "replay" }
+                if (replay.isNotEmpty()) {
+                    val value = replay.maxOf { it.strength.coerceIn(0f, 1f) * it.confidence.coerceIn(0f, 1f) }
+                    weighted += value * 0.25f
+                    evidence += "Replay-interest signal"
+                }
             }
 
             val windowRms = if (rmsBins.isNotEmpty() && binDurationSec > 0) {
@@ -108,18 +115,24 @@ object HighlightDiscovery {
                 evidence += "Speech-activity density"
             }
 
-            val visualMotion = overlapping.filter { it.kind == "visual_motion" }
-            if (visualMotion.isNotEmpty()) {
-                val value = visualMotion.maxOf { it.strength.coerceIn(0f, 1f) * it.confidence.coerceIn(0f, 1f) }
-                weighted += value * 0.14f; weights += 0.14f
-                evidence += "Visual scene/motion activity"
+            if (hasVisualMotion) {
+                weights += 0.14f
+                val visualMotion = overlapping.filter { it.kind == "visual_motion" }
+                if (visualMotion.isNotEmpty()) {
+                    val value = visualMotion.maxOf { it.strength.coerceIn(0f, 1f) * it.confidence.coerceIn(0f, 1f) }
+                    weighted += value * 0.14f
+                    evidence += "Visual scene/motion activity"
+                }
             }
 
-            val faceReaction = overlapping.filter { it.kind == "face_reaction" }
-            if (faceReaction.isNotEmpty()) {
-                val value = faceReaction.maxOf { it.strength.coerceIn(0f, 1f) * it.confidence.coerceIn(0f, 1f) }
-                weighted += value * 0.12f; weights += 0.12f
-                evidence += "Face/expression presence"
+            if (hasFaceReaction) {
+                weights += 0.12f
+                val faceReaction = overlapping.filter { it.kind == "face_reaction" }
+                if (faceReaction.isNotEmpty()) {
+                    val value = faceReaction.maxOf { it.strength.coerceIn(0f, 1f) * it.confidence.coerceIn(0f, 1f) }
+                    weighted += value * 0.12f
+                    evidence += "Face/expression presence"
+                }
             }
 
             val dialogue = overlapping.filter { it.kind == "dialogue" }
