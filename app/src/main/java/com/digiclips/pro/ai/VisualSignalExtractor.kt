@@ -32,16 +32,16 @@ data class VisualAnalysisResult(
 )
 
 /**
- * Lightweight on-device visual signal extractor using MediaMetadataRetriever + ML Kit Face Detection.
- * Samples bounded thumbnails across the video (no full-resolution frame buffering) to produce
- * scene-cut/motion deltas, face presence/reaction signals, and normalized face coordinates for FACE_TRACK.
+ * On-device visual signal extractor using MediaMetadataRetriever + ML Kit Face Detection.
+ * Detects scene cuts/mass action bursts, individual & group laughter/smile reactions,
+ * and normalized face coordinates for FACE_TRACK.
  */
 object VisualSignalExtractor {
     suspend fun analyze(
         context: Context,
         sourceUri: Uri,
         durationMs: Long,
-        maxSamples: Int = 24
+        maxSamples: Int = 36
     ): VisualAnalysisResult = withContext(Dispatchers.IO) {
         if (durationMs <= 1_000L) return@withContext VisualAnalysisResult(emptyList(), emptyList(), 0)
         val signals = mutableListOf<HighlightSignal>()
@@ -56,8 +56,8 @@ object VisualSignalExtractor {
         var sampledCount = 0
         try {
             retriever.setDataSource(context, sourceUri)
-            val count = maxSamples.coerceIn(4, 30)
-            val stepMs = (durationMs / count).coerceAtLeast(2_000L)
+            val count = maxSamples.coerceIn(4, 42)
+            val stepMs = (durationMs / count).coerceAtLeast(1_500L)
             var prevLuma: IntArray? = null
             var t = 500L
             while (t < durationMs && sampledCount < count) {
@@ -71,13 +71,15 @@ object VisualSignalExtractor {
                     val luma = compute64Luma(bmp)
                     prevLuma?.let { prev ->
                         val delta = meanAbsDiff(prev, luma) / 255f
-                        if (delta >= 0.14f) {
+                        if (delta >= 0.12f) {
+                            // Sharp scene cut / mass action burst gets boosted strength
+                            val cutBoost = if (delta >= 0.24f) 0.15f else 0f
                             signals += HighlightSignal(
                                 startMs = (t - stepMs / 2L).coerceAtLeast(0L),
                                 endMs = (t + stepMs / 2L).coerceAtMost(durationMs),
                                 kind = "visual_motion",
-                                strength = (delta * 2.4f).coerceIn(0.25f, 1f),
-                                confidence = 0.78f
+                                strength = (delta * 2.5f + cutBoost).coerceIn(0.28f, 1f),
+                                confidence = 0.80f
                             )
                         }
                     }
@@ -88,15 +90,17 @@ object VisualSignalExtractor {
                     if (primary != null && bmp.width > 0 && bmp.height > 0) {
                         val cx = (primary.boundingBox.centerX().toFloat() / bmp.width.toFloat()).coerceIn(0f, 1f)
                         val cy = (primary.boundingBox.centerY().toFloat() / bmp.height.toFloat()).coerceIn(0f, 1f)
-                        val smile = (primary.smilingProbability ?: 0f).coerceIn(0f, 1f)
-                        facesOut += FaceSample(t, cx, cy, smile)
-                        val reactionStrength = (0.45f + smile * 0.55f).coerceIn(0f, 1f)
+                        val maxSmile = detected.maxOfOrNull { (it.smilingProbability ?: 0f).coerceIn(0f, 1f) } ?: 0f
+                        val crowdBonus = if (detected.size >= 2) 0.14f else 0f
+                        val laughBonus = if (maxSmile >= 0.55f) 0.22f else 0f
+                        facesOut += FaceSample(t, cx, cy, maxSmile)
+                        val reactionStrength = (0.40f + maxSmile * 0.45f + crowdBonus + laughBonus).coerceIn(0f, 1f)
                         signals += HighlightSignal(
                             startMs = (t - stepMs / 2L).coerceAtLeast(0L),
                             endMs = (t + stepMs / 2L).coerceAtMost(durationMs),
                             kind = "face_reaction",
                             strength = reactionStrength,
-                            confidence = 0.82f
+                            confidence = if (maxSmile >= 0.55f || detected.size >= 2) 0.90f else 0.80f
                         )
                     }
                     bmp.recycle()
@@ -104,7 +108,6 @@ object VisualSignalExtractor {
                 t += stepMs
             }
         } catch (_: Throwable) {
-            // Return whatever signals were safely extracted so audio/transcript pipeline never aborts.
         } finally {
             runCatching { retriever.release() }
             runCatching { detector.close() }

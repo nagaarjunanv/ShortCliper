@@ -63,7 +63,7 @@ class QwenViralBrain(private val context: Context) {
     ): String {
         val prompt = """
             /no_think
-            You are DigiClips Pro's senior short-form story editor. Rank ONLY the supplied
+            You are DigiClips Pro's senior short-form story editor. Prioritize Emotional, Laughing/Comedy, Mass/Hype, and Shock/Reveal scenes with a complete story arc (setup -> peak -> payoff). Rank ONLY the supplied
             candidate IDs. Do not invent timestamps, dialogue, or events. A loud moment is
             not automatically a hook.
 

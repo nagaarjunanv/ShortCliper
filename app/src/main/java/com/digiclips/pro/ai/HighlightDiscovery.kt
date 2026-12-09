@@ -21,10 +21,9 @@ data class HighlightCandidateWindow(
 )
 
 /**
- * Cheap candidate discovery. It deliberately does not call an LLM and does not
- * equate loudness with virality. It fuses replay, local audio peaks, speech density,
- * visual motion/scene cuts, face reactions, dialogue punctuation and creator chapters,
- * then leaves semantic/story ranking to the LLM.
+ * Multi-signal candidate discovery fusing replay, audio-burst spikes (laughter/cheering/mass BGM),
+ * speech density, visual motion/scene cuts, face/smile reactions, emphatic/emotional dialogue, and chapters.
+ * Enforces non-overlapping candidate windows whenever duration permits so clips never share scenes.
  */
 object HighlightDiscovery {
     fun discover(
@@ -47,17 +46,31 @@ object HighlightDiscovery {
             }
         }
 
+        // Detect sudden audio bursts (laughter, cheering, mass BGM drop) + local audio peaks
+        val audioBursts = mutableListOf<HighlightSignal>()
         if (rmsBins.isNotEmpty() && binDurationSec > 0) {
+            val meanRms = rmsBins.average().toFloat().coerceAtLeast(1e-4f)
             val normalized = normalize(rmsBins)
             val localPeaks = normalized.indices.filter { i ->
                 val left = if (i > 0) normalized[i - 1] else -1f
                 val right = if (i < normalized.lastIndex) normalized[i + 1] else -1f
                 normalized[i] >= left && normalized[i] >= right
-            }.sortedByDescending { normalized[it] }.take(20)
-            localPeaks.forEach { seeds += (it * binDurationSec * 1000L + binDurationSec * 500L).coerceIn(0L, durationMs - 1L) }
+            }.sortedByDescending { normalized[it] }.take(24)
+            localPeaks.forEach { i ->
+                val centerMs = (i * binDurationSec * 1000L + binDurationSec * 500L).coerceIn(0L, durationMs - 1L)
+                seeds += centerMs
+                if (rmsBins[i] >= meanRms * 1.60f) {
+                    audioBursts += HighlightSignal(
+                        startMs = (centerMs - 2_500L).coerceAtLeast(0L),
+                        endMs = (centerMs + 2_500L).coerceAtMost(durationMs),
+                        kind = "audio_burst",
+                        strength = (rmsBins[i] / (meanRms * 2.5f)).coerceIn(0.4f, 1f),
+                        confidence = 0.78f
+                    )
+                }
+            }
         }
 
-        // Speech activity is a candidate source even when the speaker is quiet.
         if (vadIntervals.isNotEmpty()) {
             val speechSeeds = vadIntervals
                 .filter { it.endMs > it.startMs }
@@ -68,9 +81,11 @@ object HighlightDiscovery {
         }
         if (seeds.isEmpty()) seeds += durationMs / 2L
 
-        val hasReplay = externalSignals.any { it.kind == "replay" }
-        val hasVisualMotion = externalSignals.any { it.kind == "visual_motion" }
-        val hasFaceReaction = externalSignals.any { it.kind == "face_reaction" }
+        val allSignals = externalSignals + audioBursts
+        val hasReplay = allSignals.any { it.kind == "replay" }
+        val hasVisualMotion = allSignals.any { it.kind == "visual_motion" }
+        val hasFaceReaction = allSignals.any { it.kind == "face_reaction" }
+        val hasAudioBurst = allSignals.any { it.kind == "audio_burst" }
 
         val allUniqueSeeds = seeds.distinct().sorted()
         val uniqueSeeds = if (allUniqueSeeds.size <= 120) allUniqueSeeds else
@@ -82,7 +97,7 @@ object HighlightDiscovery {
             var weighted = 0f
             var weights = 0f
 
-            val overlapping = externalSignals.filter { it.endMs > start && it.startMs < end }
+            val overlapping = allSignals.filter { it.endMs > start && it.startMs < end }
             if (hasReplay) {
                 weights += 0.25f
                 val replay = overlapping.filter { it.kind == "replay" }
@@ -108,10 +123,20 @@ object HighlightDiscovery {
                 evidence += "Local audio peak"
             }
 
+            if (hasAudioBurst) {
+                weights += 0.10f
+                val bursts = overlapping.filter { it.kind == "audio_burst" }
+                if (bursts.isNotEmpty()) {
+                    val value = bursts.maxOf { it.strength.coerceIn(0f, 1f) * it.confidence.coerceIn(0f, 1f) }
+                    weighted += value * 0.10f
+                    evidence += "Sudden audio burst (laughter/hype)"
+                }
+            }
+
             if (vadIntervals.isNotEmpty()) {
                 val speechMs = vadIntervals.sumOf { v -> max(0L, min(end, v.endMs) - max(start, v.startMs)) }
                 val density = (speechMs.toFloat() / (end - start).coerceAtLeast(1L)).coerceIn(0f, 1f)
-                weighted += density * 0.22f; weights += 0.22f
+                weighted += density * 0.20f; weights += 0.20f
                 evidence += "Speech-activity density"
             }
 
@@ -126,11 +151,11 @@ object HighlightDiscovery {
             }
 
             if (hasFaceReaction) {
-                weights += 0.12f
+                weights += 0.14f
                 val faceReaction = overlapping.filter { it.kind == "face_reaction" }
                 if (faceReaction.isNotEmpty()) {
                     val value = faceReaction.maxOf { it.strength.coerceIn(0f, 1f) * it.confidence.coerceIn(0f, 1f) }
-                    weighted += value * 0.12f
+                    weighted += value * 0.14f
                     evidence += "Face/expression presence"
                 }
             }
@@ -139,7 +164,7 @@ object HighlightDiscovery {
             if (dialogue.isNotEmpty()) {
                 val value = dialogue.maxOf { it.strength.coerceIn(0f, 1f) * it.confidence.coerceIn(0f, 1f) }
                 weighted += value * 0.12f; weights += 0.12f
-                evidence += "Emphatic dialogue punctuation (heuristic)"
+                evidence += "Emotional/emphatic dialogue cue"
             }
             val chapters = overlapping.filter { it.kind == "chapter" }
             if (chapters.isNotEmpty()) {
@@ -154,8 +179,16 @@ object HighlightDiscovery {
 
         val selected = mutableListOf<HighlightCandidateWindow>()
         for (candidate in candidates) {
-            if (selected.none { overlap(it, candidate) > 0.30 }) selected += candidate
+            if (selected.none { overlap(it, candidate) > 0.0 }) selected += candidate
             if (selected.size >= limit) break
+        }
+        if (selected.size < limit) {
+            for (candidate in candidates) {
+                if (selected.none { overlap(it, candidate) > 0.25 } && selected.none { it.startMs == candidate.startMs }) {
+                    selected += candidate
+                }
+                if (selected.size >= limit) break
+            }
         }
         return selected.sortedBy { it.startMs }
     }

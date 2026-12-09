@@ -283,8 +283,16 @@ class ClipPipelineService : Service() {
             stageLogs += StageStatusLog("2. Transcribe Audio", allCues.isNotEmpty(), captionNote)
         }
 
+        val emotionMassTerms = setOf(
+            "haha", "hahaha", "lol", "bro", "dei", "machan", "mass", "super",
+            "vera", "semma", "thala", "goosebumps", "wow", "omg", "cry",
+            "emotional", "love", "amma", "appa", "twist", "shock", "crazy"
+        )
         allCues.asSequence()
-            .filter { it.word.trim().endsWith("!") || it.word.trim().endsWith("?") }
+            .filter { cue ->
+                val w = cue.word.trim().lowercase().trimEnd('.', ',', '!', '?')
+                cue.word.trim().endsWith("!") || cue.word.trim().endsWith("?") || w in emotionMassTerms
+            }
             .take(80)
             .forEach { cue ->
                 val at = cue.startUs / 1000L
@@ -499,7 +507,8 @@ class ClipPipelineService : Service() {
             vadIntervals = vadIntervals,
             videoDurationMs = durationMs,
             targetDurationMs = job.clipDurationSec * 1000L,
-            maxClips = job.numClips
+            maxClips = job.numClips,
+            cues = allCues
         )
         val aiStageElapsedMs = SystemClock.elapsedRealtime() - aiStageStartedAt
         val llmCount = refinedClips.count { it.llmScore != null }

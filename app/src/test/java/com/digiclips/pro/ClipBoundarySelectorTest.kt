@@ -78,4 +78,31 @@ class ClipBoundarySelectorTest {
         assertEquals(14_000L, selected.single().endMs - selected.single().startMs)
     }
 
+
+    @Test
+    fun snapsToSentenceBoundaryAndPreventsSharedScenes() {
+        val cues = listOf(
+            com.digiclips.pro.video.WordCue("First", 5_000_000L, 5_400_000L),
+            com.digiclips.pro.video.WordCue("sentence.", 5_400_000L, 6_000_000L),
+            com.digiclips.pro.video.WordCue("Second", 10_200_000L, 10_600_000L),
+            com.digiclips.pro.video.WordCue("hook!", 10_600_000L, 11_000_000L)
+        )
+        val proposals = listOf(
+            RawClipProposal(12_000L, 42_000L, "Hook A", 92, "Sum A", "Why A"),
+            RawClipProposal(25_000L, 55_000L, "Overlapping B", 88, "Sum B", "Why B"),
+            RawClipProposal(60_000L, 90_000L, "Distinct C", 84, "Sum C", "Why C")
+        )
+        val selected = ClipBoundarySelector.refineAndSelectDistinct(
+            proposals = proposals,
+            vadIntervals = emptyList(),
+            videoDurationMs = 120_000L,
+            targetDurationMs = 30_000L,
+            maxClips = 2,
+            cues = cues
+        )
+        assertEquals(2, selected.size)
+        assertEquals(10_200L, selected[0].startMs)
+        assertTrue(ClipBoundarySelector.overlapRatio(selected[0].startMs, selected[0].endMs, selected[1].startMs, selected[1].endMs) == 0.0)
+    }
+
 }

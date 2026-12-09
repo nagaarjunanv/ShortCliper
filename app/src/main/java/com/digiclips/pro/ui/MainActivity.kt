@@ -5,6 +5,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -233,7 +234,10 @@ class MainActivity : ComponentActivity() {
                                 historyRuns = historyRepo.loadAll()
                                 screen = Screen.HISTORY
                             },
-                            onPickLocalVideo = { uri, dur -> startBackgroundPipeline(uri, null, "Local Video", dur) },
+                            onPickLocalVideo = { uri, dur ->
+                                val fileName = resolveVideoDisplayName(context, uri)
+                                startBackgroundPipeline(uri, null, fileName, dur)
+                            },
                             onStartFromUrl = { url -> startBackgroundPipeline(null, url, "YouTube Video", 60_000L) }
                         )
                         Screen.MODELS -> ModelManagerScreen(storage = storage, onDone = { screen = Screen.HOME })
@@ -672,4 +676,19 @@ fun HomeScreen(
             }
         }
     }
+}
+
+private fun resolveVideoDisplayName(context: android.content.Context, uri: Uri): String {
+    val queried = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) cursor.getString(idx) else null
+            } else null
+        }
+    }.getOrNull()
+    val raw = queried?.takeIf { it.isNotBlank() }
+        ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+        ?: "Local Video"
+    return raw.substringBeforeLast('.').ifBlank { raw }
 }
