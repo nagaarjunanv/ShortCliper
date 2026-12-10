@@ -1,34 +1,42 @@
-# DigiClips Pro 21.2.0 build and verification status
+# DigiClips Pro 21.4.0 build and verification status
 
 ## Deliverable
 
-This archive is the DigiClips Pro 21.2.0 Android Studio source project based on the supplied v21 source ZIP, with recovered DigiClips 1.0.15 engine fusion, analysis caching and reliability improvements.
+This is the updated Android Studio source project based on the uploaded DigiClips Pro 21.2.1 CI-hotfix ZIP and the uploaded DigiClips 1.0.15 APK+ reference bundle.
 
 ## Verified in this environment
 
-- Original APK+ bundle ZIP integrity: passed.
-- Original DigiClips Pro v21 ZIP integrity: passed.
-- Updated Python source syntax compilation: passed for all `.py` files.
-- Python runtime import smoke test: blocked in this container because `yt_dlp` is not installed in the local Python environment; the Android Chaquopy configuration installs `yt-dlp` during the app build.
-- Static presence checks: passed for BrandKit logo-shape persistence, Storage Access Framework picker, Media3 cancellation, expanded history serialization and recovered foundation modules.
-- Updated source ZIP integrity: checked after packaging.
+- Both uploaded archives opened successfully; ZIP integrity passed.
+- Extracted the original APK's `assets/chaquopy/app.imy` and compared the recovered Python modules against Pro's copies.
+- `clipper_engine.py`, `llm_analyzer.py`, and `transcription_helper.py` are byte-identical to the APK extraction.
+- `live_stream_engine.py` preserves the recovered implementation and adds active-live classification plus a short-lived metadata handoff cache.
+- Python `compileall` passed for all application Python modules.
+- `tools/verify_foundation_fusion.py` passed: recovered transcript moment scoring is returned through the YouTube import contract; metadata extraction is reused; repeat imports reuse validated source bytes.
+- `tools/verify_unified_pipeline.py` passed: local ASR word cues reach the recovered content-moment scorer; a simulated live chat spike triggers the HLS capture path and stops monitoring.
+- `tools/verify_source_contracts.py` passed: 15/15 static integration contracts.
+- No deprecated Kotlin `createTempDir(` call remains in `app/src`.
+- Source package ID remains `com.digiclips.pro`; version is 21.4.0 / versionCode 32.
 
-## Not verified
+## Not verified / remaining limitations
 
-- Kotlin/Android Gradle compilation and unit-test execution were not run.
-- The source archive is missing `gradle/wrapper/gradle-wrapper.jar`.
-- The source archive is missing `app/libs/sherpa-onnx-2.0.3.aar`.
-- No Android device/emulator installation or render/export test was run.
-- No signed APK was generated. A release signing key was not supplied.
+- Full Android/Kotlin Gradle compilation and JUnit execution were not run. The uploaded project has no `gradle/wrapper/gradle-wrapper.jar` and no `app/libs/sherpa-onnx-2.0.3.aar`; no system Gradle or Android SDK is available in this environment.
+- No APK was generated, installed, or tested on a physical device. No claim of a verified working installable build is made.
+- Live route was tested with a deterministic mocked spike/capture fixture, not a real YouTube live broadcast. Actual availability depends on public chat, accessible HLS formats and network conditions.
+- YouTube VOD still downloads the full source for Pro's full-source visual/audio analysis. The recovered HLS/DASH selected-window downloader remains present but is not wired as the Media3 renderer's primary source. A correct multi-window timeline/render adapter is still required before that optimization can safely replace full-source analysis.
+- `llm_analyzer.py` is preserved as a legacy reference. Its `llama_cpp` dependency is not packaged in the Chaquopy runtime; Pro's Qwen LiteRT brain remains the active LLM. Recovered heuristic content scoring is active without a second LLM.
 
-The CI workflow already downloads and SHA-256 verifies the Sherpa AAR. Restore the Gradle wrapper JAR (or use installed Gradle 8.11.1) and run `gradle testDebugUnitTest assembleDebug` before treating this as a build-verified release.
+## Required CI validation
+
+Run the repository's normal Android CI with the Sherpa AAR and Gradle wrapper restored. Require `testDebugUnitTest` and `assembleDebug` to pass, then install the resulting APK and test local video export, YouTube VOD import/export, and a public live stream separately.
 
 
-## 21.2.0 verification addendum
-- Python source compilation passed.
-- Duration-aware ASR selection added to reduce long-video latency when Base or Tiny is installed; no device benchmark is available.
-- Recovered scoring adapter synthetic test passed with timed caption fixtures.
-- Repeat-import smoke test passed: source metadata was revalidated and the video bytes were not downloaded a second time.
-- Kotlin source/unit tests added for recovered-moment signal fusion and audio-cache round-trip/invalidation; they have not been executed because Gradle cannot be bootstrapped in this offline environment.
-- Android build remains unverified: no `gradle-wrapper.jar`, no `app/libs/sherpa-onnx-2.0.3.aar`, no system Gradle, and DNS/network access to Gradle/GitHub is unavailable.
-- No installable APK, runtime performance benchmark, or physical-device compatibility claim is made.
+## 21.4.0 verification update
+
+- Python `compileall`: passed.
+- Offline local transcript / recovered scorer / NLP fallback test: passed.
+- Offline YouTube metadata/caption/foundation integration and source-cache reuse test: passed.
+- Offline selected VOD-window adapter test (mocked window result): passed.
+- Offline live chat spike -> HLS capture orchestration test (mocked network/capture): passed.
+- Static source contracts: 19/19 passed.
+- Gradle unit tests / Android build: not run; wrapper JAR and Sherpa AAR are absent, and Gradle is not installed in this environment.
+- Device MediaExtractor/MediaMuxer playback, real VOD HLS/DASH download, and real live broadcast verification: not performed.

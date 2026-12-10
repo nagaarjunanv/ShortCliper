@@ -27,6 +27,8 @@ import com.digiclips.pro.models.ModelCatalog
 import com.digiclips.pro.models.ModelStorageManager
 import com.digiclips.pro.ui.RenderedClipItem
 import com.digiclips.pro.video.Media3Clipper
+import com.digiclips.pro.video.SelectiveWindowMuxer
+import android.media.MediaMetadataRetriever
 import com.digiclips.pro.video.WordCue
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -139,11 +141,53 @@ class ClipPipelineService : Service() {
         var foundationEngineStatus = "not-run"
         var youtubeSourceReused = false
         val youtubeCaptionEvents = mutableListOf<TimedCaptionEvent>()
+        var liveSourceCaptured = false
 
-        // STAGE 1: Import (YouTube download if URL)
+        // STAGE 1: Source router. Live URLs must NEVER enter the VOD full-download path.
         jobStore.updateStatus(JobStatus.RUNNING, 1)
-        updateStatus(1, "Importing video & preparing bounded-memory audio stream...")
+        updateStatus(1, "Identifying source: local video, YouTube VOD or live stream...")
         if (job.youtubeUrl.isNotBlank()) {
+            val liveResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val adapter = Python.getInstance().getModule("foundation_adapter")
+                    val check = JSONObject(adapter.callAttr("check_live_stream", job.youtubeUrl).toString())
+                    if (check.optString("status") == "success" && check.optBoolean("is_live")) {
+                        val requested = listOf(10, 20, 30).minByOrNull { kotlin.math.abs(it - job.clipDurationSec) } ?: 20
+                        val captured = JSONObject(adapter.callAttr(
+                            "capture_live_on_hype", job.youtubeUrl, cacheDir.absolutePath,
+                            requested, 180, 4
+                        ).toString())
+                        if (captured.optString("status") != "success") {
+                            throw IllegalStateException(captured.optString("message", "Live capture did not complete."))
+                        }
+                        val path = captured.optString("raw_snippet_path", "")
+                        if (path.isBlank() || !File(path).exists() || File(path).length() < 30_000L) {
+                            throw IllegalStateException("Live HLS capture returned no usable media file.")
+                        }
+                        Triple(captured, path, requested)
+                    } else null
+                }
+            }
+            liveResult.onSuccess { result ->
+                if (result != null) {
+                    val (capture, path, capturedDuration) = result
+                    activeUri = Uri.fromFile(File(path))
+                    durationMs = capturedDuration * 1000L
+                    sourceLabel = capture.optString("title", "Live stream capture")
+                    liveSourceCaptured = true
+                    foundationEngineStatus = "live-chat-spike+hls-capture"
+                    foundationMomentContext = "Live chat hype=${capture.optInt("hype_level", 0)}; comments=${capture.optInt("comments_in_window", 0)}; trigger=${capture.optString("trigger", "live_chat_hype_spike")}" 
+                }
+            }.onFailure { err ->
+                stageLogs += StageStatusLog("1. Source routing", false, "Live source failed: ${err.message}")
+                jobStore.updateStatus(JobStatus.FAILED, 1)
+                _state.value = PipelineUiState(isRunning = false, error = err.message ?: "Live stream capture failed.", finished = true)
+                return
+            }
+        }
+
+        // STAGE 1: YouTube VOD import. Live capture has already produced a bounded TS source.
+        if (job.youtubeUrl.isNotBlank() && !liveSourceCaptured) {
             val ytRes = withContext(Dispatchers.IO) {
                 runCatching {
                     val jsonStr = Python.getInstance()
@@ -323,12 +367,58 @@ class ClipPipelineService : Service() {
             audioCache.prune()
         }
 
+        // HLS live captures can be shorter than the requested window at stream edges.
+        // Trust the decoded media duration so candidate bounds and Media3 export cannot overrun.
+        if (liveSourceCaptured && energySummary.totalDecodedSec > 0) {
+            durationMs = energySummary.totalDecodedSec * 1000L
+        }
+
         var usedYouTubeCaptionFallback = false
         if (allCues.isEmpty() && youtubeCaptionEvents.isNotEmpty()) {
             val captionResult = YouTubeCaptionCueAdapter.toWordCues(youtubeCaptionEvents)
             allCues = captionResult.cues
             if (vadIntervals.isEmpty()) vadIntervals = captionResult.speechIntervals
             usedYouTubeCaptionFallback = allCues.isNotEmpty()
+        }
+
+        // Recovered APK content scorer runs on Pro's own word timestamps for BOTH local
+        // files and YouTube VOD. This is not another ASR pass: it reuses allCues directly.
+        if (allCues.isNotEmpty() && durationMs > 0L) {
+            runCatching {
+                val cueArray = JSONArray()
+                allCues.forEach { cue ->
+                    cueArray.put(JSONObject().apply {
+                        put("start_sec", cue.startUs / 1_000_000.0)
+                        put("end_sec", cue.endUs / 1_000_000.0)
+                        put("word", cue.word)
+                    })
+                }
+                val recovered = JSONObject(Python.getInstance().getModule("foundation_adapter")
+                    .callAttr("analyze_transcript_cues", cueArray.toString(), durationMs / 1000.0,
+                        job.numClips, job.clipDurationSec, "[]").toString())
+                val clips = recovered.optJSONArray("clips")
+                var accepted = 0
+                if (recovered.optString("status") == "success" && clips != null) {
+                    for (i in 0 until clips.length()) {
+                        val moment = clips.optJSONObject(i) ?: continue
+                        val st = (moment.optDouble("start_sec", -1.0) * 1000.0).toLong()
+                        val en = (moment.optDouble("end_sec", -1.0) * 1000.0).toLong()
+                        if (st < 0L || en <= st || st >= durationMs) continue
+                        val boundedEnd = en.coerceAtMost(durationMs)
+                        if (boundedEnd <= st) continue
+                        val score = moment.optInt("viral_score", 0).coerceIn(0, 100)
+                        discoverySignals += HighlightSignal(st, boundedEnd, "recovered_content", (score / 100f), 0.82f)
+                        foundationMomentContext += "\nASR-scored ${st / 1000}s-${boundedEnd / 1000}s score=$score hook=${moment.optString("hook_title", "").take(90)} why=${moment.optString("why_viral", "").take(160)}"
+                        accepted++
+                    }
+                }
+                foundationEngineStatus = if (accepted > 0) "recovered-content-scorer:$accepted" else "recovered-content-scorer:no-candidates"
+                stageLogs += StageStatusLog("Recovered APK moment scorer", accepted > 0,
+                    "Words=${allCues.size}; grouped cues=${recovered.optInt("grouped_cues", 0)}; moments=$accepted")
+            }.onFailure { err ->
+                foundationEngineStatus = "recovered-content-scorer-error"
+                stageLogs += StageStatusLog("Recovered APK moment scorer", false, err.message ?: "Scoring failed")
+            }
         }
 
         // Visual & Face signal scan (scene-motion deltas + ML Kit face/smile presence)
@@ -577,6 +667,72 @@ class ClipPipelineService : Service() {
             maxClips = job.numClips,
             cues = allCues
         )
+        // YouTube VOD: download only the final selected HLS/DASH windows for rendering.
+        // The full source remains the analysis source in this release so ASR/visual scoring
+        // and original timestamps stay reliable; window files are used for final Media3 exports.
+        data class SelectedWindowSource(val uri: Uri, val offsetMs: Long, val durationMs: Long)
+        val selectedWindowSources = mutableMapOf<Long, SelectedWindowSource>()
+        val candidateOriginalWindows = mutableMapOf<Int, Pair<Long, Long>>()
+        if (job.youtubeUrl.isNotBlank() && !liveSourceCaptured && refinedClips.isNotEmpty()) {
+            updateStatus(3, "Downloading only selected YouTube clip windows...")
+            val selectiveResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val moments = JSONArray()
+                    refinedClips.forEach { proposal ->
+                        moments.put(JSONObject().apply {
+                            put("start_sec", proposal.startMs / 1000.0)
+                            put("end_sec", proposal.endMs / 1000.0)
+                            put("viral_score", proposal.llmScore ?: 0)
+                            put("transcript_text", CueClipper.clipCuesToWindow(allCues, proposal.startMs, proposal.endMs).joinToString(" ") { it.word })
+                        })
+                    }
+                    val raw = Python.getInstance().getModule("foundation_adapter").callAttr(
+                        "download_selected_windows", job.youtubeUrl, cacheDir.absolutePath,
+                        moments.toString(), job.clipDurationSec, resolution.height, "original"
+                    ).toString()
+                    JSONObject(raw)
+                }
+            }
+            selectiveResult.onSuccess { result ->
+                val windows = result.optJSONArray("clips")
+                var muxedCount = 0
+                if (result.optString("status") == "success" && result.optBoolean("windowed_mode") && windows != null) {
+                    for (i in 0 until minOf(windows.length(), refinedClips.size)) {
+                        val item = windows.optJSONObject(i) ?: continue
+                        val videoPath = item.optString("window_video_path", "")
+                        val audioPath = item.optString("window_audio_path", "")
+                        if (videoPath.isBlank() || !File(videoPath).exists()) continue
+                        val output = File(cacheDir, "selected_vod_window_${System.currentTimeMillis()}_${i + 1}.mp4")
+                        val muxed = runCatching {
+                            SelectiveWindowMuxer.mux(
+                                File(videoPath), audioPath.takeIf { it.isNotBlank() }?.let { File(it) }, output,
+                                item.optLong("video_trim_start_ms", 0L), item.optLong("audio_trim_start_ms", 0L)
+                            )
+                        }.getOrNull() ?: continue
+                        val retriever = MediaMetadataRetriever()
+                        val mediaDuration = try {
+                            retriever.setDataSource(muxed.file.absolutePath)
+                            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                        } finally { retriever.release() }
+                        if (mediaDuration < 1_000L) continue
+                        val offsetMs = ((item.optDouble("offset_in_snippet", 0.0) * 1000.0).toLong() + muxed.videoStartOffsetMs).coerceAtLeast(0L)
+                        val proposal = refinedClips[i]
+                        if (offsetMs + (proposal.endMs - proposal.startMs) > mediaDuration + 500L) continue
+                        selectedWindowSources[proposal.startMs] = SelectedWindowSource(Uri.fromFile(muxed.file), offsetMs, mediaDuration)
+                        muxedCount++
+                    }
+                }
+                stageLogs += StageStatusLog(
+                    "YouTube selective VOD download", muxedCount > 0,
+                    if (muxedCount > 0) "Downloaded and muxed $muxedCount/${refinedClips.size} selected HLS/DASH windows for export; full source was still used for analysis in this release."
+                    else "Selective HLS/DASH windows unavailable; retaining validated full-source rendering fallback (${result.optString("message", result.optString("status", "no window files"))})."
+                )
+            }.onFailure { err ->
+                stageLogs += StageStatusLog("YouTube selective VOD download", false,
+                    "Window download failed; retaining full-source rendering fallback: ${err.message}")
+            }
+        }
+
         val aiStageElapsedMs = SystemClock.elapsedRealtime() - aiStageStartedAt
         val llmCount = refinedClips.count { it.llmScore != null }
         stageLogs += StageStatusLog(
@@ -586,6 +742,14 @@ class ClipPipelineService : Service() {
         )
 
         val candidates = refinedClips.mapIndexed { idx, prop ->
+            candidateOriginalWindows[idx + 1] = prop.startMs to prop.endMs
+            val selectedSource = selectedWindowSources[prop.startMs]
+            val renderSourceUri = selectedSource?.uri ?: targetUri
+            val renderStartMs = selectedSource?.offsetMs ?: prop.startMs
+            val renderEndMs = if (selectedSource != null) {
+                (renderStartMs + (prop.endMs - prop.startMs)).coerceAtMost(selectedSource.durationMs)
+            } else prop.endMs
+            val renderDurationMs = selectedSource?.durationMs ?: durationMs
             val scored = ViralScorer.scoreClipFromBins(
                 energySummary.binRmsValues, energySummary.binDurationSec, allCues, prop.startMs, prop.endMs, prop.llmScore
             )
@@ -600,14 +764,17 @@ class ClipPipelineService : Service() {
             val clipTx = CueClipper.clipCuesToWindow(allCues, prop.startMs, prop.endMs).joinToString(" ") { it.word }
             val matchedVariety = prop.hookVariety ?: HookOptionSelector.detectBestVariety(clipTx, prop.whyViral, prop.summary)
             val baseState = ClipEditorState(
-                sourceUriString = targetUri.toString(),
+                sourceUriString = renderSourceUri.toString(),
                 clipTitle = "Viral Clip #${idx + 1}",
-                totalDurationMs = durationMs.coerceAtLeast(1000L),
-                windowMinMs = prop.startMs,
-                windowMaxMs = prop.endMs,
-                startMs = prop.startMs,
-                endMs = prop.endMs,
-                hookMarkerMs = prop.hookStartMs?.coerceIn(prop.startMs, prop.endMs),
+                totalDurationMs = renderDurationMs.coerceAtLeast(1000L),
+                windowMinMs = if (selectedSource != null) 0L else prop.startMs,
+                windowMaxMs = if (selectedSource != null) renderDurationMs else prop.endMs,
+                startMs = renderStartMs,
+                endMs = renderEndMs,
+                hookMarkerMs = prop.hookStartMs?.let { hook ->
+                    if (selectedSource != null) (renderStartMs + (hook - prop.startMs)).coerceIn(renderStartMs, renderEndMs)
+                    else hook.coerceIn(prop.startMs, prop.endMs)
+                },
                 motionKeyframes = keyframes,
                 faceTrackCenterX = faceCenter,
                 isVertical916 = job.isVertical916,
@@ -643,9 +810,13 @@ class ClipPipelineService : Service() {
             if (cancelRequested) throw CancellationException()
             val ratioText = if (job.isVertical916) "9:16" else "16:9"
             updateStatus(4, "Clip ${idx + 1} of ${candidates.size}: Rendering $ratioText (${resolution.label})...")
-            val relCues = CueClipper.clipCuesToWindow(allCues, cand.editorState.startMs, cand.editorState.endMs)
+            val originalWindow = candidateOriginalWindows[cand.index]
+            val relCues = if (originalWindow != null) {
+                CueClipper.clipCuesToWindow(allCues, originalWindow.first, originalWindow.second)
+            } else CueClipper.clipCuesToWindow(allCues, cand.editorState.startMs, cand.editorState.endMs)
+            val renderUri = Uri.parse(cand.editorState.sourceUriString)
             val renderRes = runCatching {
-                clipper.renderClipToCacheSuspend(targetUri, cand.editorState, relCues, idx + 1).absolutePath
+                clipper.renderClipToCacheSuspend(renderUri, cand.editorState, relCues, idx + 1).absolutePath
             }
             renderRes.onSuccess { path ->
                 renderSuccessCount++

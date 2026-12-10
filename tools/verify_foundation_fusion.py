@@ -22,6 +22,13 @@ class FakeYoutubeDL:
             type(self).download_calls += 1
             with open(self.options["outtmpl"], "wb") as output:
                 output.write(b"x" * 150_000)
+        return self._fixture()
+    def process_ie_result(self, info, download=True):
+        type(self).download_calls += 1
+        with open(self.options["outtmpl"], "wb") as output:
+            output.write(b"x" * 150_000)
+        return info
+    def _fixture(self):
         return {
             "title": "Synthetic DigiClips integration fixture",
             "duration": 180,
@@ -55,7 +62,8 @@ with tempfile.TemporaryDirectory() as output_dir:
     assert os.path.isfile(result["local_path"])
     assert result["is_live"] is False
     assert result["source_reused"] is False
-    assert FakeYoutubeDL.calls == 1, "first import should use one download+metadata extraction"
+    assert FakeYoutubeDL.calls == 1, "first import should use one metadata extraction"
+    assert FakeYoutubeDL.download_calls == 1, "download should reuse the extracted metadata object"
     first_mtime = os.path.getmtime(result["local_path"])
     second = json.loads(stream_analyzer.download_youtube_video(
         "https://youtu.be/abcdefghijk", output_dir, 30, 2

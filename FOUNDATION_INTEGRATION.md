@@ -1,4 +1,4 @@
-# DigiClips Pro 21.2.0 — APK foundation integration notes
+# DigiClips Pro — APK foundation integration notes (current: 21.4.0)
 
 ## Inputs
 
@@ -58,3 +58,12 @@ The local-file path remains Pro-native. ASR selection is duration-aware (Base/Ti
 - `transcription_helper.py`: preserved as a legacy Vosk/PCM/subtitle helper. Pro's native Sherpa/Whisper streaming ASR is the active transcriber to avoid duplicate audio decoding and lower latency.
 
 The recovered engine's comment-based signal is only present when the existing yt-dlp metadata response contains comments; Pro does not make a second comments request solely to populate it. Missing replay/comment data is reported as unavailable, never fabricated.
+
+
+## 21.4.0 active integration updates
+
+- The active Android pipeline now requests selected VOD windows for the final ranked candidates through `foundation_adapter.download_selected_windows`. The recovered downloader attempts HLS segment windows and DASH sidx byte-range windows for every VOD duration, then uses the existing fallback behavior when the source format cannot support selective extraction.
+- Per-candidate selected fragments are muxed with Android `MediaExtractor`/`MediaMuxer` and passed to Media3 using clip-local trim times. Caption cues are still sliced from the original source timeline and translated to clip-relative timestamps.
+- The current analysis stage still uses the full VOD source for ASR/audio/visual analysis. Therefore this is selective **render-source** downloading, not yet metadata-first selective-only importing; it does not claim to eliminate full-source download time.
+- `llm_analyzer.py` transcript NLP fallback is now called from the recovered transcript adapter. The GGUF/llama.cpp neural branch remains inactive; Pro Qwen LiteRT is the primary neural LLM.
+- Pro's existing yt-dlp `info`/formats object is handed to the recovered downloader cache so the selected-window stage can reuse the same metadata result instead of probing the YouTube URL again.

@@ -39,6 +39,7 @@ def _get_ssl_ctx():
         return ctx
 
 _SSL_CTX = _get_ssl_ctx()
+_CHECKED_INFO_CACHE = {}  # URL/video-id -> metadata from the most recent preflight
 
 _MOBILE_UA = (
     "Mozilla/5.0 (Linux; Android 12; Pixel 6) "
@@ -327,10 +328,13 @@ def check_live_stream(url):
         if not info:
             return json.dumps({"status": "error", "message": _friendly_live_error(err, stage="live")})
 
-        is_live = info.get("is_live", False) or info.get("was_live", False)
+        # `was_live` identifies an archived stream and must NOT enter the live
+        # capture path (otherwise a completed VOD can wait forever for chat).
+        is_live = bool(info.get("is_live", False) or info.get("live_status") == "is_live")
+        _CHECKED_INFO_CACHE[_extract_video_id(clean_url)] = {"at": time.time(), "info": info}
         return json.dumps({
             "status": "success",
-            "is_live": bool(is_live),
+            "is_live": is_live,
             "title": info.get("title", "Live Stream"),
             "channel": info.get("channel") or info.get("uploader") or "Unknown",
             "viewer_count": info.get("concurrent_view_count") or 0,
@@ -342,6 +346,18 @@ def check_live_stream(url):
             "message": str(e),
             "detail": traceback.format_exc()[:300],
         })
+
+
+def consume_checked_info(url):
+    """Consume a recent preflight metadata result to avoid a second VOD probe."""
+    try:
+        vid = _extract_video_id(url)
+        item = _CHECKED_INFO_CACHE.pop(vid, None)
+        if not item or time.time() - float(item.get("at", 0)) > 180:
+            return None
+        return item.get("info")
+    except Exception:
+        return None
 
 
 # ─────────────────────────────────────────────────────────────────────────────

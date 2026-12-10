@@ -101,9 +101,16 @@ def download_youtube_video(url: str, output_dir: str, target_clip_sec: int = 30,
     }
     info = None
     source_reused = False
+    # The Android source router already probes metadata to distinguish live/VOD.
+    # Reuse that exact yt-dlp info object instead of making another network probe.
+    try:
+        from foundation.live_stream_engine import consume_checked_info
+        info = consume_checked_info(url)
+    except Exception:
+        info = None
     # Reuse an existing source only after a fresh metadata probe confirms the
     # same video ID, duration and upload date. This avoids repeat full downloads.
-    if os.path.isfile(out_path) and os.path.getsize(out_path) > 100000 and os.path.isfile(manifest_path):
+    if info is None and os.path.isfile(out_path) and os.path.getsize(out_path) > 100000 and os.path.isfile(manifest_path):
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 probe = ydl.extract_info(url, download=False)
@@ -124,7 +131,28 @@ def download_youtube_video(url: str, output_dir: str, target_clip_sec: int = 30,
         if os.path.exists(out_path):
             os.remove(out_path)
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
+            info = ydl.extract_info(url, download=False)
+    elif os.path.isfile(out_path) and os.path.getsize(out_path) > 100000 and os.path.isfile(manifest_path):
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as fh:
+                cached_meta = json.load(fh)
+            source_reused = (
+                str(info.get("id") or "") == str(cached_meta.get("id") or "")
+                and abs(float(info.get("duration") or 0) - float(cached_meta.get("duration") or 0)) <= 1.0
+                and str(info.get("upload_date") or "") == str(cached_meta.get("upload_date") or "")
+            )
+        except Exception:
+            source_reused = False
+    if not source_reused:
+        if os.path.exists(out_path):
+            os.remove(out_path)
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            # `process_ie_result` downloads using the already extracted info.
+            # Older/fake yt-dlp wrappers may not expose it; retain a safe fallback.
+            if hasattr(ydl, "process_ie_result"):
+                info = ydl.process_ie_result(info, download=True)
+            else:
+                info = ydl.extract_info(url, download=True)
         try:
             with open(manifest_path, "w", encoding="utf-8") as fh:
                 json.dump({
@@ -135,6 +163,14 @@ def download_youtube_video(url: str, output_dir: str, target_clip_sec: int = 30,
                 }, fh)
         except Exception:
             pass
+
+    # Keep the same yt-dlp metadata/formats object for the recovered selective-window
+    # downloader later in the Android pipeline; this avoids a second metadata probe.
+    try:
+        from foundation_adapter import cache_extracted_info
+        cache_extracted_info(url, info)
+    except Exception:
+        pass
 
     duration = max(1, int(info.get("duration") or 60))
     captions = _fetch_caption_data(info)
@@ -187,5 +223,7 @@ def download_youtube_video(url: str, output_dir: str, target_clip_sec: int = 30,
         "foundation_caption_cue_count": foundation_analysis.get("caption_cue_count", 0),
         "foundation_clips": foundation_analysis.get("clips", []),
         "foundation_error": foundation_analysis.get("message", ""),
+        "foundation_engine_used": foundation_analysis.get("engine", ""),
+        "foundation_candidate_count": len(foundation_analysis.get("clips", []) or []),
         "is_live": bool(info.get("is_live") or info.get("live_status") == "is_live"),
     })
