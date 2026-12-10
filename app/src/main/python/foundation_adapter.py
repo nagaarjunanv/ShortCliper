@@ -29,6 +29,13 @@ def cache_extracted_info(url, info):
     except Exception:
         return False
 
+
+def analyze_and_download_snippet(url, output_dir, num_clips=2, clip_duration_sec=30, target_height=1080):
+    """Run the recovered APK's complete metadata -> transcript -> scoring -> selected-window workflow."""
+    return clipper_engine.analyze_and_download_snippet(
+        url, output_dir, "", num_clips, "", clip_duration_sec, target_height
+    )
+
 def analyze_metadata(url, output_dir, num_clips=2, clip_duration_sec=30, exclude_timestamps=""):
     safe_dir = os.path.join(output_dir, "foundation_metadata")
     os.makedirs(safe_dir, exist_ok=True)

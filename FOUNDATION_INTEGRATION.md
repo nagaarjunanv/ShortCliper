@@ -67,3 +67,9 @@ The recovered engine's comment-based signal is only present when the existing yt
 - The current analysis stage still uses the full VOD source for ASR/audio/visual analysis. Therefore this is selective **render-source** downloading, not yet metadata-first selective-only importing; it does not claim to eliminate full-source download time.
 - `llm_analyzer.py` transcript NLP fallback is now called from the recovered transcript adapter. The GGUF/llama.cpp neural branch remains inactive; Pro Qwen LiteRT is the primary neural LLM.
 - Pro's existing yt-dlp `info`/formats object is handed to the recovered downloader cache so the selected-window stage can reuse the same metadata result instead of probing the YouTube URL again.
+
+## 21.5.0 active-route replacement
+
+The 21.5.0 release supersedes the earlier partial-fusion description for YouTube sources. `MainActivity` now exposes explicit Local / YouTube VOD / Live Stream modes. VOD uses the recovered APK metadata-only `analyze_video_metadata` stage followed by `download_clips_for_moments` selected HLS/DASH windows; the previous Pro Qwen candidate-ranking branch is bypassed for that mode. Live uses the recovered APK live preflight, chat monitor, spike detector and HLS capture, polled by the Android foreground service. See `APK_NATIVE_PIPELINE_21.5.0.md` for the exact active route and limitations.
+
+Local-file processing still uses the existing Pro local pipeline because the corresponding original APK Kotlin implementation is compiled into DEX and its source implementation is not available in the recovered assets. The APK's compiled Kotlin neural runtime is likewise not reconstructed from DEX strings. Do not interpret this Python-engine recovery as a full source-level decompilation of every original APK component.

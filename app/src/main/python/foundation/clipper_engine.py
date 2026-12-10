@@ -3235,7 +3235,7 @@ def _compose_moment(start, idx, cues, duration, clip_duration, heatmap, comments
     }
 
 
-def analyze_and_download_snippet(url, output_dir, model_path="", num_clips=1, exclude_timestamps="", clip_duration_sec=20):
+def analyze_and_download_snippet(url, output_dir, model_path="", num_clips=1, exclude_timestamps="", clip_duration_sec=20, target_height=1080):
     # type: (str, str, str, int, Any, int) -> str
     """Main function called from PythonEngine.kt via Chaquopy. Supports 1 to 5 clips and duplicate prevention."""
     try:
@@ -3417,6 +3417,46 @@ def analyze_and_download_snippet(url, output_dir, model_path="", num_clips=1, ex
             except Exception as e:
                 print("[ClipperEngine] LLM analysis skipped: %s" % str(e)[:160])
 
+        # The APK's transcript NLP fallback is used when no GGUF model is available.
+        # It is not neural inference: keep only timestamp-grounded reaction cues and
+        # retain the native content scorer whenever the NLP fallback is generic.
+        if cues and not llm_used_content:
+            try:
+                from foundation import llm_analyzer
+                transcript_for_nlp = _build_timed_transcript(cues, max_chars=3600)
+                nlp_result = json.loads(llm_analyzer.find_viral_moments(
+                    transcript_for_nlp, duration, "", count=num_clips,
+                    clip_duration_sec=int(clip_duration), candidates=content_moments[:6]
+                ))
+                if nlp_result.get("status") == "success" and nlp_result.get("engine") == "nlp":
+                    grounded_nlp = []
+                    for item in nlp_result.get("moments", [])[:num_clips]:
+                        reason = str(item.get("reason", ""))
+                        if not reason.startswith("Peak audience reaction at "):
+                            continue
+                        try:
+                            st = int(float(item.get("start_sec", -1)))
+                        except Exception:
+                            continue
+                        if st < 0 or st >= duration or not any(abs(float(c.get("start", 0)) - st) <= 12.0 for c in cues):
+                            continue
+                        grounded_nlp.append(_compose_moment(
+                            st, len(grounded_nlp), cues, duration, clip_duration,
+                            heatmap, comments, chapters, title,
+                            hook_override=item.get("hook_title", ""),
+                            llm={
+                                "summary": item.get("summary", ""),
+                                "why_viral": reason,
+                                "viral_score": item.get("viral_score", 0),
+                                "hook_title": item.get("hook_title", ""),
+                                "reason": reason,
+                            }
+                        ))
+                    if grounded_nlp:
+                        moments = grounded_nlp
+            except Exception as e:
+                print("[ClipperEngine] Transcript NLP fallback skipped: %s" % str(e)[:120])
+
         if not moments and content_moments:
             moments = content_moments
 
@@ -3496,7 +3536,10 @@ def analyze_and_download_snippet(url, output_dir, model_path="", num_clips=1, ex
             initial_info=info,
             moments=moments,
             clip_duration=clip_duration,
-            force_windowed=(duration > 90.0)
+            # APK-native metadata-first workflow: always attempt selected HLS/DASH windows.
+            # The downloader retains its guarded fallback for unsupported formats.
+            force_windowed=True,
+            target_height=int(target_height or 1080)
         )
 
         # Resolve actual file path
@@ -3660,6 +3703,38 @@ def analyze_video_metadata(url, output_dir, model_path="", num_clips=1, exclude_
                 cues, duration, clip_duration, heatmap, comments, chapters,
                 title, num_clips, exclude_list
             )
+            # Recovered APK transcript NLP fallback; only keep explicit, timestamp-grounded
+            # audience-reaction moments. It is heuristic NLP, not GGUF neural inference.
+            try:
+                from foundation import llm_analyzer
+                transcript_for_nlp = _build_timed_transcript(cues, max_chars=3600)
+                nlp_result = json.loads(llm_analyzer.find_viral_moments(
+                    transcript_for_nlp, duration, "", count=num_clips,
+                    clip_duration_sec=int(clip_duration), candidates=moments[:6]
+                ))
+                if nlp_result.get("status") == "success" and nlp_result.get("engine") == "nlp":
+                    grounded = []
+                    for item in nlp_result.get("moments", [])[:num_clips]:
+                        reason = str(item.get("reason", ""))
+                        if not reason.startswith("Peak audience reaction at "):
+                            continue
+                        try:
+                            st = int(float(item.get("start_sec", -1)))
+                        except Exception:
+                            continue
+                        if st < 0 or st >= duration or not any(abs(float(c.get("start", 0)) - st) <= 12.0 for c in cues):
+                            continue
+                        grounded.append(_compose_moment(
+                            st, len(grounded), cues, duration, clip_duration, heatmap, comments,
+                            chapters, title, hook_override=item.get("hook_title", ""),
+                            llm={"summary": item.get("summary", ""), "why_viral": reason,
+                                 "viral_score": item.get("viral_score", 0),
+                                 "hook_title": item.get("hook_title", ""), "reason": reason}
+                        ))
+                    if grounded:
+                        moments = grounded
+            except Exception as e:
+                print("[ClipperEngine] Metadata NLP fallback skipped: %s" % str(e)[:120])
 
         url_ts = _extract_url_timestamp(url)
         if len(moments) < num_clips:

@@ -22,6 +22,7 @@ data class PersistedPipelineJob(
     val activeWordColorHex: Long,
     val hookEnabled: Boolean,
     val customHookText: String,
+    val sourceModeName: String = "LOCAL",
     val status: JobStatus = JobStatus.QUEUED,
     val lastStage: Int = 0
 )
@@ -30,7 +31,7 @@ class PipelineJobStore(private val jobFile: File) {
     fun save(job: PersistedPipelineJob) {
         jobFile.parentFile?.mkdirs()
         val obj = JSONObject().apply {
-            put("schemaVersion", 2)
+            put("schemaVersion", 3)
             put("updatedAtMs", System.currentTimeMillis())
             put("jobId", job.jobId)
             put("sourceUriString", job.sourceUriString)
@@ -46,6 +47,7 @@ class PipelineJobStore(private val jobFile: File) {
             put("activeWordColorHex", job.activeWordColorHex)
             put("hookEnabled", job.hookEnabled)
             put("customHookText", job.customHookText)
+            put("sourceModeName", job.sourceModeName)
             put("status", job.status.name)
             put("lastStage", job.lastStage)
         }
@@ -86,6 +88,7 @@ class PipelineJobStore(private val jobFile: File) {
                 activeWordColorHex = o.optLong("activeWordColorHex", 0xFFFACC15L),
                 hookEnabled = o.optBoolean("hookEnabled", true),
                 customHookText = o.optString("customHookText", ""),
+                sourceModeName = o.optString("sourceModeName", if (o.optString("youtubeUrl", "").isNotBlank()) "YOUTUBE_VOD" else "LOCAL"),
                 status = runCatching { JobStatus.valueOf(o.optString("status", "QUEUED")) }.getOrDefault(JobStatus.QUEUED),
                 lastStage = o.optInt("lastStage", 0)
             )

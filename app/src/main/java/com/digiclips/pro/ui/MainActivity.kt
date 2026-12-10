@@ -49,6 +49,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class Screen { HOME, MODELS, BRAND_STUDIO, PIPELINE, RESULTS, HISTORY, EDITOR }
+enum class SourceMode { LOCAL, YOUTUBE_VOD, LIVE_STREAM }
 
 data class GenerationConfig(
     val numClips: Int = 2,
@@ -183,8 +184,8 @@ class MainActivity : ComponentActivity() {
                     }
 
                     val jobStore = remember { PipelineJobStore(File(context.filesDir, "active_job.json")) }
-                    fun startBackgroundPipeline(uri: Uri?, youtubeUrl: String?, label: String, durMs: Long) {
-                        if (!verifyRequiredModels()) return
+                    fun startBackgroundPipeline(uri: Uri?, youtubeUrl: String?, label: String, durMs: Long, sourceMode: SourceMode) {
+                        if (sourceMode == SourceMode.LOCAL && !verifyRequiredModels()) return
                         homeError = ""
                         ClipPipelineService.resetState()
                         jobStore.save(
@@ -203,6 +204,7 @@ class MainActivity : ComponentActivity() {
                                 activeWordColorHex = genConfig.activeWordColorHex,
                                 hookEnabled = genConfig.hookEnabled,
                                 customHookText = genConfig.customHookText,
+                                sourceModeName = sourceMode.name,
                                 status = JobStatus.QUEUED,
                                 lastStage = 0
                             )
@@ -236,9 +238,9 @@ class MainActivity : ComponentActivity() {
                             },
                             onPickLocalVideo = { uri, dur ->
                                 val fileName = resolveVideoDisplayName(context, uri)
-                                startBackgroundPipeline(uri, null, fileName, dur)
+                                startBackgroundPipeline(uri, null, fileName, dur, SourceMode.LOCAL)
                             },
-                            onStartFromUrl = { url -> startBackgroundPipeline(null, url, "YouTube Video", 60_000L) }
+                            onStartFromUrl = { url, mode -> startBackgroundPipeline(null, url, if (mode == SourceMode.LIVE_STREAM) "YouTube Live Stream" else "YouTube Video", 60_000L, mode) }
                         )
                         Screen.MODELS -> ModelManagerScreen(storage = storage, onDone = { screen = Screen.HOME })
                         Screen.BRAND_STUDIO -> BrandStudioScreen(repo = brandRepo, onBack = { screen = Screen.HOME })
@@ -414,11 +416,12 @@ fun HomeScreen(
     onOpenBrandStudio: () -> Unit,
     onOpenHistory: () -> Unit,
     onPickLocalVideo: (Uri, Long) -> Unit,
-    onStartFromUrl: (String) -> Unit
+    onStartFromUrl: (String, SourceMode) -> Unit
 ) {
     val sc = StudioTheme.colors
     val context = LocalContext.current
     var videoUrl by remember { mutableStateOf("") }
+    var sourceMode by remember { mutableStateOf(SourceMode.LOCAL) }
     val activeModelId = storage.getActiveModelId()
     val activeModelName = ModelCatalog.models.firstOrNull { it.id == activeModelId }?.name ?: "None (Tap Model Manager)"
     val activeBrand = remember(brandRepo) { brandRepo.getActivePreset() }
@@ -488,21 +491,44 @@ fun HomeScreen(
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("VIDEO SOURCE", style = MaterialTheme.typography.labelSmall, color = sc.accent, fontWeight = FontWeight.Bold)
-                    Button(
-                        onClick = { videoPicker.launch(arrayOf("video/*")) },
-                        colors = ButtonDefaults.buttonColors(containerColor = sc.accent),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(48.dp)
-                    ) {
-                        Text("Choose Video from Gallery", fontWeight = FontWeight.SemiBold)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(SourceMode.LOCAL, SourceMode.YOUTUBE_VOD, SourceMode.LIVE_STREAM).forEach { mode ->
+                            FilterChip(
+                                selected = sourceMode == mode,
+                                onClick = { sourceMode = mode },
+                                label = { Text(when (mode) {
+                                    SourceMode.LOCAL -> "Local"
+                                    SourceMode.YOUTUBE_VOD -> "YouTube VOD"
+                                    SourceMode.LIVE_STREAM -> "Live Stream"
+                                }, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
-                    OutlinedTextField(
-                        value = videoUrl,
-                        onValueChange = { videoUrl = it },
-                        label = { Text("Or Paste YouTube Link") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
+                    if (sourceMode == SourceMode.LOCAL) {
+                        Button(
+                            onClick = { videoPicker.launch(arrayOf("video/*")) },
+                            colors = ButtonDefaults.buttonColors(containerColor = sc.accent),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                        ) { Text("Choose Video from Gallery", fontWeight = FontWeight.SemiBold) }
+                    } else {
+                        OutlinedTextField(
+                            value = videoUrl,
+                            onValueChange = { videoUrl = it },
+                            label = { Text(if (sourceMode == SourceMode.LIVE_STREAM) "Paste YouTube Live URL" else "Paste YouTube Video URL") },
+                            placeholder = { Text("https://www.youtube.com/live/...") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
+                        Text(
+                            if (sourceMode == SourceMode.LIVE_STREAM)
+                                "Checks that the stream is live, monitors chat activity, then captures an HLS clip when a real spike is detected."
+                            else
+                                "Uses the recovered APK workflow: metadata and timed captions first, then selected HLS/DASH clip windows.",
+                            color = sc.textSecondary, style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             }
 
@@ -661,17 +687,25 @@ fun HomeScreen(
 
             Button(
                 onClick = {
-                    if (videoUrl.isNotBlank()) {
-                        onStartFromUrl(videoUrl)
-                    } else {
-                        videoPicker.launch(arrayOf("video/*"))
+                    when (sourceMode) {
+                        SourceMode.LOCAL -> videoPicker.launch(arrayOf("video/*"))
+                        SourceMode.YOUTUBE_VOD -> if (videoUrl.isNotBlank()) onStartFromUrl(videoUrl, SourceMode.YOUTUBE_VOD)
+                        SourceMode.LIVE_STREAM -> if (videoUrl.isNotBlank()) onStartFromUrl(videoUrl, SourceMode.LIVE_STREAM)
                     }
                 },
+                enabled = sourceMode == SourceMode.LOCAL || videoUrl.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = sc.accent),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().height(54.dp)
             ) {
-                Text("Generate ${config.numClips} Viral Clip(s) (${config.clipDurationSec}s)", fontWeight = FontWeight.Bold)
+                Text(
+                    when (sourceMode) {
+                        SourceMode.LOCAL -> "Analyze Local Video"
+                        SourceMode.YOUTUBE_VOD -> "Find & Download Viral Clips"
+                        SourceMode.LIVE_STREAM -> "Start Live Monitoring"
+                    },
+                    fontWeight = FontWeight.Bold
+                )
             }
 
             if (errorText.isNotBlank()) {

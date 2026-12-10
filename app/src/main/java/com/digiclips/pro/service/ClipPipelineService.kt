@@ -119,6 +119,12 @@ class ClipPipelineService : Service() {
     }
 
     private suspend fun runPersistedJob(job: PersistedPipelineJob, jobStore: PipelineJobStore) {
+        // YouTube VOD and Live now route through the recovered APK engines as their
+        // primary execution path. The previous Pro candidate/Qwen pipeline is local-only.
+        when (job.sourceModeName) {
+            "YOUTUBE_VOD" -> { runRecoveredVodJob(job, jobStore); return }
+            "LIVE_STREAM" -> { runRecoveredLiveJob(job, jobStore); return }
+        }
         val storage = ModelStorageManager(applicationContext)
         val clipper = Media3Clipper(applicationContext)
         val historyRepo = HistoryRepository(applicationContext)
@@ -842,6 +848,317 @@ class ClipPipelineService : Service() {
             completedCues = allCues,
             finished = true
         )
+    }
+
+    private data class RecoveredClipSource(
+        val file: File,
+        val startMs: Long,
+        val endMs: Long,
+        val title: String,
+        val score: Int,
+        val hook: String,
+        val summary: String,
+        val reason: String
+    )
+
+    private suspend fun runRecoveredVodJob(job: PersistedPipelineJob, jobStore: PipelineJobStore) {
+        val stageLogs = mutableListOf<StageStatusLog>()
+        try {
+            jobStore.updateStatus(JobStatus.RUNNING, 1)
+            updateStatus(1, "APK engine: metadata, subtitles, heatmap & chapters...")
+            val workDir = File(cacheDir, "apk_vod_${job.jobId}").apply { mkdirs() }
+            val adapter = Python.getInstance().getModule("foundation_adapter")
+            // Stage 1 is metadata-only: no video bytes are downloaded here.
+            val metadata = withContext(Dispatchers.IO) {
+                JSONObject(adapter.callAttr("analyze_metadata", job.youtubeUrl, workDir.absolutePath,
+                    job.numClips, job.clipDurationSec, "").toString())
+            }
+            if (metadata.optString("status") != "success") {
+                throw IllegalStateException(metadata.optString("message", "Recovered APK VOD metadata analysis failed."))
+            }
+            stageLogs += StageStatusLog("1. APK metadata & transcript analysis", true,
+                "Metadata-only preflight; title=${metadata.optString("title")}; transcript=${metadata.optBoolean("content_analyzed")}; duration=${metadata.optLong("duration")}s")
+
+            jobStore.updateStatus(JobStatus.RUNNING, 2)
+            updateStatus(2, "APK engine: downloading only selected HLS/DASH windows...")
+            val momentArray = metadata.optJSONArray("clips") ?: JSONArray()
+            val downloaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    JSONObject(adapter.callAttr("download_selected_windows", job.youtubeUrl, workDir.absolutePath,
+                        momentArray.toString(), job.clipDurationSec, resolutionHeight(job.resolutionName), "original").toString())
+                }.getOrElse { JSONObject().put("status", "error").put("message", it.message ?: "Selected-window download failed") }
+            }
+            val moments = downloaded.optJSONArray("clips") ?: momentArray
+            val sources = mutableListOf<RecoveredClipSource>()
+            val rawPath = downloaded.optString("raw_snippet_path", "")
+            val windowed = downloaded.optBoolean("windowed_mode")
+            for (i in 0 until moments.length()) {
+                val moment = moments.optJSONObject(i) ?: continue
+                var file: File? = null
+                var startMs = 0L
+                var endMs = job.clipDurationSec * 1000L
+                val videoPath = moment.optString("window_video_path", "")
+                val audioPath = moment.optString("window_audio_path", "")
+                if (videoPath.isNotBlank() && File(videoPath).isFile && File(videoPath).length() > 30_000L) {
+                    val videoFile = File(videoPath)
+                    val audioFile = audioPath.takeIf { it.isNotBlank() && File(it).isFile }?.let(::File)
+                    var muxVideoOffsetMs = 0L
+                    file = if (audioFile != null) {
+                        val muxed = File(workDir, "selected_${i + 1}.mp4")
+                        val muxResult = runCatching { SelectiveWindowMuxer.mux(videoFile, audioFile, muxed) }.getOrNull()
+                        if (muxResult != null) {
+                            muxVideoOffsetMs = muxResult.videoStartOffsetMs
+                            muxResult.file
+                        } else videoFile
+                    } else videoFile
+                    startMs = ((moment.optDouble("offset_in_snippet", 0.0) * 1000.0).toLong() + muxVideoOffsetMs).coerceAtLeast(0L)
+                } else if (windowed && i == 0 && rawPath.isNotBlank() && File(rawPath).isFile) {
+                    file = File(rawPath)
+                    startMs = (moment.optDouble("offset_in_snippet", 0.0) * 1000.0).toLong().coerceAtLeast(0L)
+                } else if (!windowed && rawPath.isNotBlank() && File(rawPath).isFile) {
+                    file = File(rawPath)
+                    startMs = (moment.optDouble("start_sec", 0.0) * 1000.0).toLong().coerceAtLeast(0L)
+                }
+                if (file == null) continue
+                val sourceDuration = readMediaDurationMs(file)
+                if (sourceDuration <= 0L) continue
+                endMs = (startMs + job.clipDurationSec * 1000L).coerceAtMost(sourceDuration)
+                if (endMs - startMs < 4_000L) continue
+                sources += RecoveredClipSource(
+                    file = file,
+                    startMs = startMs,
+                    endMs = endMs,
+                    title = "${metadata.optString("title", "YouTube Clip")} · Clip ${i + 1}",
+                    score = moment.optInt("viral_score", 0).coerceIn(0, 100),
+                    hook = moment.optString("hook_title", "").take(100),
+                    summary = moment.optString("summary", "").take(220),
+                    reason = moment.optString("why_viral", moment.optString("reason", "APK recovered moment scorer")).take(260)
+                )
+                if (sources.size >= job.numClips.coerceIn(1, 5)) break
+            }
+
+            // Only use a full-source download if the APK's selective-window extraction
+            // cannot produce local media (unsupported YouTube format/manifest).
+            if (sources.isEmpty()) {
+                updateStatus(2, "Selected-window extraction unavailable; using guarded full-source fallback...")
+                val fallback = withContext(Dispatchers.IO) {
+                    JSONObject(Python.getInstance().getModule("stream_analyzer")
+                        .callAttr("download_youtube_video", job.youtubeUrl, workDir.absolutePath,
+                            job.clipDurationSec, job.numClips).toString())
+                }
+                val full = fallback.optString("local_path", "")
+                if (full.isBlank() || !File(full).isFile || File(full).length() < 30_000L) {
+                    throw IllegalStateException(fallback.optString("message", "Neither selected windows nor guarded fallback produced media."))
+                }
+                val fullFile = File(full)
+                val fallbackMoments = metadata.optJSONArray("clips") ?: JSONArray()
+                for (i in 0 until fallbackMoments.length()) {
+                    val m = fallbackMoments.optJSONObject(i) ?: continue
+                    val st = (m.optDouble("start_sec", 0.0) * 1000.0).toLong().coerceAtLeast(0L)
+                    val en = (st + job.clipDurationSec * 1000L).coerceAtMost(readMediaDurationMs(fullFile))
+                    if (en - st < 4_000L) continue
+                    sources += RecoveredClipSource(fullFile, st, en, "${fallback.optString("title", "YouTube Video")} · Clip ${i + 1}",
+                        m.optInt("viral_score", 0).coerceIn(0, 100), m.optString("hook_title", ""),
+                        m.optString("summary", ""), m.optString("why_viral", m.optString("reason", "APK scorer")))
+                    if (sources.size >= job.numClips.coerceIn(1, 5)) break
+                }
+                stageLogs += StageStatusLog("2. Selected-window fallback", false,
+                    "Selective HLS/DASH windows unavailable; full-source fallback was used for rendering.")
+            } else {
+                stageLogs += StageStatusLog("2. Selected HLS/DASH windows", true,
+                    "Downloaded ${sources.size} selected clip window(s); full VOD download was not required for this path.")
+            }
+            if (sources.isEmpty()) throw IllegalStateException("APK engine returned no usable clip windows.")
+            renderRecoveredSources(job, jobStore, metadata.optString("title", "YouTube Video"), sources, stageLogs)
+        } catch (cancelled: CancellationException) {
+            jobStore.updateStatus(JobStatus.CANCELLED, _state.value.stage)
+            throw cancelled
+        } catch (t: Throwable) {
+            jobStore.updateStatus(JobStatus.FAILED, _state.value.stage)
+            _state.value = PipelineUiState(isRunning = false, error = t.message ?: "APK VOD pipeline failed.", finished = true)
+        }
+    }
+
+    private suspend fun runRecoveredLiveJob(job: PersistedPipelineJob, jobStore: PipelineJobStore) {
+        val stageLogs = mutableListOf<StageStatusLog>()
+        val adapter = Python.getInstance().getModule("foundation_adapter")
+        var monitoringStarted = false
+        try {
+            jobStore.updateStatus(JobStatus.RUNNING, 1)
+            updateStatus(1, "APK Live engine: verifying active broadcast...")
+            val preflight = withContext(Dispatchers.IO) {
+                JSONObject(adapter.callAttr("check_live_stream", job.youtubeUrl).toString())
+            }
+            if (preflight.optString("status") != "success" || !preflight.optBoolean("is_live")) {
+                throw IllegalStateException(preflight.optString("message", "This URL is not an active YouTube live stream."))
+            }
+            val started = withContext(Dispatchers.IO) {
+                JSONObject(adapter.callAttr("start_live_monitoring", job.youtubeUrl).toString())
+            }
+            if (started.optString("status") != "success") {
+                throw IllegalStateException(started.optString("message", "Live chat is unavailable or disabled for this stream."))
+            }
+            monitoringStarted = true
+            val workDir = File(cacheDir, "apk_live_${job.jobId}").apply { mkdirs() }
+            val deadline = SystemClock.elapsedRealtime() + 300_000L
+            var capture: JSONObject? = null
+            while (SystemClock.elapsedRealtime() < deadline && !cancelRequested) {
+                val poll = withContext(Dispatchers.IO) {
+                    JSONObject(adapter.callAttr("poll_live_chat").toString())
+                }
+                if (poll.optString("status") == "success") {
+                    val comments = poll.optInt("comments_in_window", 0)
+                    val hype = poll.optInt("hype_level", 0)
+                    updateStatus(1, "LIVE · ${preflight.optString("title", "YouTube stream")} · chat $comments · hype $hype/100")
+                    if (poll.optBoolean("is_spike")) {
+                        updateStatus(2, "Chat spike detected. Capturing live HLS segment...")
+                        val captured = withContext(Dispatchers.IO) {
+                            JSONObject(adapter.callAttr("capture_live_clip", job.youtubeUrl,
+                                workDir.absolutePath, job.clipDurationSec.coerceIn(10, 60)).toString())
+                        }
+                        if (captured.optString("status") == "success") {
+                            captured.put("hype_level", hype)
+                            captured.put("comments_in_window", comments)
+                            captured.put("trigger", "live_chat_hype_spike")
+                            capture = captured
+                            break
+                        }
+                        throw IllegalStateException(captured.optString("message", "HLS capture failed after chat spike."))
+                    }
+                } else {
+                    updateStatus(1, "LIVE · waiting for chat activity...")
+                }
+                delay(4_000L)
+            }
+            if (cancelRequested) throw CancellationException()
+            val result = capture ?: throw IllegalStateException("No live chat spike detected within 5 minutes. No clip was fabricated.")
+            val path = result.optString("raw_snippet_path", "")
+            val file = File(path)
+            if (!file.isFile || file.length() < 30_000L) throw IllegalStateException("Live HLS capture returned no playable media file.")
+            stageLogs += StageStatusLog("1. Live preflight & chat monitor", true,
+                "Live chat spike detected; hype=${result.optInt("hype_level")}; comments=${result.optInt("comments_in_window")}; trigger=${result.optString("trigger")}")
+            val duration = readMediaDurationMs(file)
+            if (duration < 4_000L) throw IllegalStateException("Captured live segment is too short or has unreadable duration.")
+            val source = RecoveredClipSource(file, 0L, minOf(duration, job.clipDurationSec * 1000L),
+                result.optString("title", preflight.optString("title", "Live Stream Capture")), result.optInt("hype_level", 0).coerceIn(0, 100),
+                "LIVE CHAT SPIKE", "Captured from a detected live-chat activity spike.",
+                "APK live engine: ${result.optInt("comments_in_window")} comments in the monitoring window.")
+            renderRecoveredSources(job, jobStore, source.title, listOf(source), stageLogs)
+        } catch (cancelled: CancellationException) {
+            jobStore.updateStatus(JobStatus.CANCELLED, _state.value.stage)
+            throw cancelled
+        } catch (t: Throwable) {
+            jobStore.updateStatus(JobStatus.FAILED, _state.value.stage)
+            _state.value = PipelineUiState(isRunning = false, error = t.message ?: "APK Live pipeline failed.", finished = true)
+        } finally {
+            if (monitoringStarted) {
+                withContext(NonCancellable + Dispatchers.IO) { runCatching { adapter.callAttr("stop_live_monitoring") } }
+            }
+        }
+    }
+
+    private suspend fun renderRecoveredSources(
+        job: PersistedPipelineJob,
+        jobStore: PipelineJobStore,
+        sourceLabel: String,
+        sources: List<RecoveredClipSource>,
+        stageLogs: MutableList<StageStatusLog>
+    ) {
+        val storage = ModelStorageManager(applicationContext)
+        val clipper = Media3Clipper(applicationContext)
+        val historyRepo = HistoryRepository(applicationContext)
+        val brand = BrandKitRepository(applicationContext).getActivePreset()
+        val resolution = runCatching { ExportResolution.valueOf(job.resolutionName) }.getOrDefault(ExportResolution.HD_720)
+        val captionLang = runCatching { CaptionLanguage.valueOf(job.captionLanguageName) }.getOrDefault(CaptionLanguage.TANGLISH)
+        val langCode = captionLang.whisperCode
+        val outItems = mutableListOf<RenderedClipItem>()
+        val allCues = mutableListOf<WordCue>()
+        jobStore.updateStatus(JobStatus.RUNNING, 3)
+        updateStatus(3, "APK moments selected. Transcribing only selected clips when local speech models are available...")
+        val transcriber = buildBestTranscriber(storage.modelsDir, job.clipDurationSec * 1000L).first
+        var asrAvailable = transcriber.isReady()
+        var renderFailures = 0
+        sources.forEachIndexed { index, source ->
+            if (cancelRequested) throw CancellationException()
+            val cues = mutableListOf<WordCue>()
+            if (asrAvailable) {
+                runCatching {
+                    val session = transcriber.createStreamingSession(langCode)
+                    try {
+                        AudioDecoder.stream16kMonoChunks(
+                            applicationContext, Uri.fromFile(source.file), source.startMs, source.endMs,
+                            20, { cancelRequested }
+                        ) { sampleStart, pcm -> session.acceptChunk(sampleStart, pcm) }
+                        cues += session.finish().cues
+                    } finally { session.close() }
+                }.onFailure { asrAvailable = false }
+            }
+            allCues += cues
+            val sourceDuration = readMediaDurationMs(source.file)
+            val hook = job.customHookText.ifBlank { source.hook }
+            val base = ClipEditorState(
+                sourceUriString = Uri.fromFile(source.file).toString(),
+                clipTitle = source.title,
+                totalDurationMs = sourceDuration,
+                windowMinMs = 0L,
+                windowMaxMs = sourceDuration,
+                startMs = source.startMs,
+                endMs = source.endMs,
+                isVertical916 = job.isVertical916,
+                resolution = resolution,
+                hookBannerEnabled = job.hookEnabled && hook.isNotBlank(),
+                hookText = hook,
+                captionsEnabled = job.captionsEnabled && cues.isNotEmpty(),
+                captionLanguage = captionLang,
+                activeWordColorHex = job.activeWordColorHex
+            )
+            val storyboard = ClipStoryboard(
+                hookLine = hook,
+                hookContent = source.summary,
+                mainContent = source.summary,
+                ctaOrPayoff = source.reason
+            )
+            val candidate = GeneratedClipCandidate(
+                index = index + 1,
+                editorState = brand.applyTo(base),
+                viralScore = source.score,
+                summary = source.summary.ifBlank { "Selected by the recovered APK viral-moment engine." },
+                whyViral = source.reason,
+                hashtags = "#Shorts #Reels #Viral #DigiClips",
+                storyboard = storyboard
+            )
+            updateStatus(4, "Rendering APK-selected clip ${index + 1}/${sources.size}...")
+            val rendered = runCatching { clipper.renderClipToCacheSuspend(Uri.fromFile(source.file), candidate.editorState, cues, index + 1).absolutePath }
+            if (rendered.isSuccess) outItems += RenderedClipItem(candidate, rendered.getOrNull())
+            else { renderFailures++; outItems += RenderedClipItem(candidate, null) }
+        }
+        stageLogs += StageStatusLog("3. Selected-clip transcription", true,
+            if (asrAvailable) "Transcribed selected clip windows only; ${allCues.size} word cues." else "Speech model files unavailable or transcription failed; captions were skipped without blocking clip rendering.")
+        stageLogs += StageStatusLog("4. Media3 render & brand", renderFailures < sources.size,
+            "Rendered ${sources.size - renderFailures}/${sources.size} APK-selected clip(s) at ${resolution.label}.")
+        historyRepo.saveRun(sourceLabel, stageLogs, outItems, allCues)
+        jobStore.updateStatus(if (renderFailures == sources.size) JobStatus.FAILED else JobStatus.COMPLETED, 4)
+        _state.value = PipelineUiState(
+            isRunning = false, stage = 4,
+            message = "APK pipeline complete: ${sources.size - renderFailures}/${sources.size} clips rendered.",
+            completedClips = outItems, completedCues = allCues,
+            error = if (renderFailures == sources.size) "All APK-selected clips failed to render." else null,
+            finished = true
+        )
+    }
+
+    private fun readMediaDurationMs(file: File): Long = runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } finally { retriever.release() }
+    }.getOrDefault(0L)
+
+    private fun resolutionHeight(name: String): Int = when (name) {
+        "SD_480" -> 480
+        "FHD_1080" -> 1080
+        else -> 720
     }
 
     private fun buildBestTranscriber(dir: File, durationMs: Long): Pair<SherpaTranscriber, String> {
