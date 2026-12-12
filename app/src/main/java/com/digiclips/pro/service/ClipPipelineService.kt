@@ -145,6 +145,7 @@ class ClipPipelineService : Service() {
         var youtubeChapterContext = ""
         var foundationMomentContext = ""
         var foundationEngineStatus = "not-run"
+        val recoveredLocalProposals = mutableListOf<RawClipProposal>()
         var youtubeSourceReused = false
         val youtubeCaptionEvents = mutableListOf<TimedCaptionEvent>()
         var liveSourceCaptured = false
@@ -413,8 +414,24 @@ class ClipPipelineService : Service() {
                         val boundedEnd = en.coerceAtMost(durationMs)
                         if (boundedEnd <= st) continue
                         val score = moment.optInt("viral_score", 0).coerceIn(0, 100)
-                        discoverySignals += HighlightSignal(st, boundedEnd, "recovered_content", (score / 100f), 0.82f)
-                        foundationMomentContext += "\nASR-scored ${st / 1000}s-${boundedEnd / 1000}s score=$score hook=${moment.optString("hook_title", "").take(90)} why=${moment.optString("why_viral", "").take(160)}"
+                        val hook = moment.optString("hook_title", "").take(140)
+                        val summary = moment.optString("summary", "").take(260)
+                        val why = moment.optString("why_viral", moment.optString("reason", "APK transcript content scoring")).take(320)
+                        val transcript = moment.optString("transcript_text", "")
+                        discoverySignals += HighlightSignal(st, boundedEnd, "recovered_content", (score / 100f), 0.90f)
+                        val storyboard = AiResponseParser.buildDeterministicStoryboard(transcript, why).copy(
+                            hookLine = hook.ifBlank { AiResponseParser.buildDeterministicStoryboard(transcript, why).hookLine }
+                        )
+                        recoveredLocalProposals += RawClipProposal(
+                            startMs = st,
+                            endMs = boundedEnd,
+                            hookHeadline = hook,
+                            llmScore = score,
+                            summary = summary.ifBlank { storyboard.mainContent },
+                            whyViral = why,
+                            storyboard = storyboard
+                        )
+                        foundationMomentContext += "\nASR-scored ${st / 1000}s-${boundedEnd / 1000}s score=$score hook=$hook why=${why.take(160)}"
                         accepted++
                     }
                 }
@@ -482,7 +499,7 @@ class ClipPipelineService : Service() {
                 append("pre-rank=${candidate.score}/100; evidence=${candidate.evidence.joinToString(", ").ifBlank { "no independent signal" }}\n")
             }
             if (youtubeChapterContext.isNotBlank()) append("Chapter boundaries:\n$youtubeChapterContext")
-            if (foundationMomentContext.isNotBlank()) append("\nRecovered DigiClips moment analysis (supporting signal, not ground truth):\n$foundationMomentContext")
+            if (foundationMomentContext.isNotBlank()) append("\nRecovered DigiClips transcript moments (primary local source when transcript scoring succeeds; signals are not ground truth):\n$foundationMomentContext")
             if (discoverySignals.none { it.kind == "replay" }) append("\nReplay heatmap unavailable; do not infer audience replay behaviour.")
         }.take(2600)
 
@@ -490,9 +507,14 @@ class ClipPipelineService : Service() {
         jobStore.updateStatus(JobStatus.RUNNING, 3)
         val activeId = storage.getActiveModelId()
         val llmModel = ModelCatalog.models.firstOrNull { it.id == activeId }
-        updateStatus(3, "AI Brain (${llmModel?.name?.substringBefore(" (") ?: "Signal"}) ranking top candidates...")
+        updateStatus(3, if (job.youtubeUrl.isBlank() && recoveredLocalProposals.isNotEmpty()) {
+            "APK content engine selecting local moments; checking audio/visual signals..."
+        } else {
+            "AI Brain (${llmModel?.name?.substringBefore(" (") ?: "Signal"}) ranking top candidates..."
+        })
         val aiStageStartedAt = SystemClock.elapsedRealtime()
         val cheapWindows = discoveredWindows.sortedByDescending { it.score }
+        val useRecoveredLocalPrimary = job.youtubeUrl.isBlank() && !liveSourceCaptured && recoveredLocalProposals.isNotEmpty()
         val rankedWindows = cheapWindows.take(3)
         val candidateIds = rankedWindows.mapIndexed { index, candidate -> "C${index + 1}" to candidate }.toMap()
         val candidateTranscripts = buildString {
@@ -507,7 +529,7 @@ class ClipPipelineService : Service() {
                 append("\n")
             }
         }
-        val candidateKeyframes = if (llmModel?.isMultimodal == true && candidateIds.isNotEmpty()) {
+        val candidateKeyframes = if (!useRecoveredLocalPrimary && llmModel?.isMultimodal == true && candidateIds.isNotEmpty()) {
             VisualSignalExtractor.extractCandidateKeyframes(
                 context = applicationContext,
                 sourceUri = targetUri,
@@ -520,7 +542,53 @@ class ClipPipelineService : Service() {
         var aiFailureReason = ""
         val step3Res = withContext(Dispatchers.IO) {
             runCatching {
-                if (llmModel != null && candidateIds.isNotEmpty() && allCues.isNotEmpty()) {
+                if (useRecoveredLocalPrimary) {
+                    // Local clips now use the recovered APK content-moment windows as the primary
+                    // selection source. Local audio/visual discovery only adjusts confidence; Qwen
+                    // cannot silently replace these timestamps with the previous Pro top-3 windows.
+                    val fused = recoveredLocalProposals.map { apkMoment ->
+                        val overlap = discoveredWindows.maxByOrNull { window ->
+                            val intersection = (minOf(apkMoment.endMs, window.endMs) - maxOf(apkMoment.startMs, window.startMs)).coerceAtLeast(0L)
+                            val union = (maxOf(apkMoment.endMs, window.endMs) - minOf(apkMoment.startMs, window.startMs)).coerceAtLeast(1L)
+                            intersection.toFloat() / union.toFloat()
+                        }
+                        val hasOverlap = overlap != null && run {
+                            val intersection = (minOf(apkMoment.endMs, overlap.endMs) - maxOf(apkMoment.startMs, overlap.startMs)).coerceAtLeast(0L)
+                            intersection.toFloat() / (apkMoment.endMs - apkMoment.startMs).coerceAtLeast(1L).toFloat() >= 0.35f
+                        }
+                        val blendedScore = if (hasOverlap) {
+                            ((apkMoment.llmScore ?: 0) * 0.78f + overlap!!.score * 0.22f).toInt().coerceIn(0, 100)
+                        } else (apkMoment.llmScore ?: 0)
+                        val evidence = if (hasOverlap) overlap!!.evidence.joinToString(", ") else "transcript-only APK moment"
+                        apkMoment.copy(
+                            llmScore = blendedScore,
+                            whyViral = (apkMoment.whyViral + "; local signal check: " + evidence).take(420)
+                        )
+                    }.sortedByDescending { it.llmScore ?: 0 }.take(job.numClips)
+                    rawProposals += fused
+                    // If the recovered transcript scorer returns fewer moments than requested,
+                    // fill only the remaining slots with distinct multi-signal windows. These are
+                    // explicit fallbacks and never displace the APK-scored moments.
+                    for (window in cheapWindows) {
+                        if (rawProposals.size >= job.numClips) break
+                        val overlapsSelected = rawProposals.any { selected ->
+                            kotlin.math.abs(selected.startMs - window.startMs) < job.clipDurationSec * 600L
+                        }
+                        if (overlapsSelected) continue
+                        val text = CueClipper.clipCuesToWindow(allCues, window.startMs, window.endMs).joinToString(" ") { it.word }
+                        val storyboard = AiResponseParser.buildDeterministicStoryboard(text, window.evidence.joinToString(", "))
+                        rawProposals += RawClipProposal(
+                            startMs = window.startMs,
+                            endMs = window.endMs,
+                            hookHeadline = storyboard.hookLine,
+                            llmScore = window.score,
+                            summary = storyboard.mainContent.ifBlank { "Multi-signal fallback candidate." },
+                            whyViral = "Backup only; APK transcript scorer supplied fewer moments: ${window.evidence.joinToString(", ")}",
+                            storyboard = storyboard
+                        )
+                    }
+                    if (fused.isEmpty()) aiFailureReason = "Recovered APK local scorer returned no usable transcript moments; filled from local audio/visual signals"
+                } else if (llmModel != null && candidateIds.isNotEmpty() && allCues.isNotEmpty()) {
                     brain.init(
                         modelPath = File(dir, llmModel.files.first().fileName).absolutePath,
                         supportsVision = llmModel.isMultimodal
@@ -740,11 +808,11 @@ class ClipPipelineService : Service() {
         }
 
         val aiStageElapsedMs = SystemClock.elapsedRealtime() - aiStageStartedAt
-        val llmCount = refinedClips.count { it.llmScore != null }
+        val llmCount = if (useRecoveredLocalPrimary) 0 else refinedClips.count { it.llmScore != null }
         stageLogs += StageStatusLog(
             "3. AI Viral Brain",
-            llmCount > 0 || refinedClips.isNotEmpty(),
-            "Brain=${llmModel?.name?.substringBefore(" (") ?: "Signals"}; recovered-engine=$foundationEngineStatus; windows=${rankedWindows.size}; LLM-ranked=$llmCount; selected=${refinedClips.joinToString { "${(it.endMs - it.startMs) / 1000}s" }}; elapsed=${aiStageElapsedMs}ms${if (aiFailureReason.isNotBlank()) "; $aiFailureReason" else ""}"
+            refinedClips.isNotEmpty(),
+            "Brain=${if (useRecoveredLocalPrimary) "APK transcript content engine + local signal fusion" else llmModel?.name?.substringBefore(" (") ?: "Signals"}; recovered-engine=$foundationEngineStatus; windows=${rankedWindows.size}; APK-local-primary=${if (useRecoveredLocalPrimary) recoveredLocalProposals.size else 0}; LLM-ranked=$llmCount; selected=${refinedClips.joinToString { "${(it.endMs - it.startMs) / 1000}s" }}; elapsed=${aiStageElapsedMs}ms${if (aiFailureReason.isNotBlank()) "; $aiFailureReason" else ""}"
         )
 
         val candidates = refinedClips.mapIndexed { idx, prop ->
@@ -757,7 +825,8 @@ class ClipPipelineService : Service() {
             } else prop.endMs
             val renderDurationMs = selectedSource?.durationMs ?: durationMs
             val scored = ViralScorer.scoreClipFromBins(
-                energySummary.binRmsValues, energySummary.binDurationSec, allCues, prop.startMs, prop.endMs, prop.llmScore
+                energySummary.binRmsValues, energySummary.binDurationSec, allCues, prop.startMs, prop.endMs,
+                if (useRecoveredLocalPrimary) null else prop.llmScore
             )
             val keyframes = MotionKeyframePlanner.build(
                 cues = allCues,

@@ -1,11 +1,11 @@
-"""Static integration contract checks for DigiClips Pro 21.5.0."""
+"""Static integration contract checks for DigiClips Pro 21.5.1."""
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 read = lambda p: (root / p).read_text(encoding="utf-8")
 checks = {
     "package ID preserved": 'applicationId = "com.digiclips.pro"' in read("app/build.gradle.kts"),
-    "version 21.5.0 / code 33": 'versionCode = 33' in read("app/build.gradle.kts") and 'versionName = "21.5.0"' in read("app/build.gradle.kts"),
+    "version 21.5.1 / code 34": 'versionCode = 34' in read("app/build.gradle.kts") and 'versionName = "21.5.1"' in read("app/build.gradle.kts"),
     "recovered scorer connected to Pro importer": "analyze_extracted_info" in read("app/src/main/python/stream_analyzer.py"),
     "recovered clips returned in import contract": '"foundation_clips"' in read("app/src/main/python/stream_analyzer.py"),
     "Kotlin pipeline consumes recovered clips": 'optJSONArray("foundation_clips")' in read("app/src/main/java/com/digiclips/pro/service/ClipPipelineService.kt"),
@@ -15,7 +15,8 @@ checks = {
     "ASR profile selection is duration-aware": "AsrModelSelector.choose" in read("app/src/main/java/com/digiclips/pro/service/ClipPipelineService.kt"),
     "recovered live capture APIs exposed": "capture_live_clip" in read("app/src/main/python/foundation_adapter.py"),
     "live chat is polled in Android service and captured on spike": all(x in read("app/src/main/java/com/digiclips/pro/service/ClipPipelineService.kt") for x in ["start_live_monitoring", "poll_live_chat", "capture_live_clip", "stop_live_monitoring"]),
-    "local ASR transcript uses recovered scorer": "analyze_transcript_cues" in read("app/src/main/java/com/digiclips/pro/service/ClipPipelineService.kt"),
+    "local route uses APK recovered moments as primary when available": "if (useRecoveredLocalPrimary)" in read("app/src/main/java/com/digiclips/pro/service/ClipPipelineService.kt") and "APK-local-primary=" in read("app/src/main/java/com/digiclips/pro/service/ClipPipelineService.kt"),
+    "local Qwen ranker is fallback only when APK local moments are unavailable": "else if (llmModel != null && candidateIds.isNotEmpty() && allCues.isNotEmpty())" in read("app/src/main/java/com/digiclips/pro/service/ClipPipelineService.kt"),
     "APK VOD selected windows requested after metadata-only analysis": 'callAttr("analyze_metadata"' in read("app/src/main/java/com/digiclips/pro/service/ClipPipelineService.kt") and 'callAttr("download_selected_windows"' in read("app/src/main/java/com/digiclips/pro/service/ClipPipelineService.kt"),
     "selected VOD windows muxed for Media3": "SelectiveWindowMuxer.mux" in read("app/src/main/java/com/digiclips/pro/service/ClipPipelineService.kt"),
     "recovered transcript NLP fallback active without llama.cpp": "llm_analyzer.find_viral_moments" in read("app/src/main/python/foundation_adapter.py"),

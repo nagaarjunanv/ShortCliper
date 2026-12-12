@@ -247,7 +247,7 @@ class Media3Clipper(private val context: Context) {
                 val camEffects = speedAndFilterEffects + listOf(
                     toMedia3Crop(state.gamingHumanRect),
                     Presentation.createForWidthAndHeight(outW, humanTargetH, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
-                ) + (if (state.gamingHumanOnTop) listOfNotNull(captionOverlay) else emptyList())
+                ) + listOfNotNull(buildMotionEffect(state.motionKeyframes)) + (if (state.gamingHumanOnTop) listOfNotNull(captionOverlay) else emptyList())
                 val camItem = EditedMediaItem.Builder(baseClip)
                     .setRemoveAudio(true)
                     .setEffects(Effects(emptyList(), camEffects))

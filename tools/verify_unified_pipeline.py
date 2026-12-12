@@ -42,5 +42,5 @@ with tempfile.TemporaryDirectory() as td:
     assert live['trigger'] == 'live_chat_hype_spike'
     assert live['hype_level'] == 92
 
-print('PASS: local-file ASR cues are scored by recovered APK content-moment engine')
+print('PASS: local-file ASR cues feed the recovered APK content scorer; Kotlin routing selects those moments as primary when available')
 print('PASS: live source route waits for chat spike, captures HLS window, and stops monitor')

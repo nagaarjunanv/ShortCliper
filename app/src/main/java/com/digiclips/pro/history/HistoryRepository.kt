@@ -62,14 +62,58 @@ class HistoryRepository(private val context: Context) {
                         hookText = co.optString("hookText", "WAIT FOR IT!"),
                         isVertical916 = co.optBoolean("isVertical916", true),
                         layoutMode = runCatching { CanvasLayoutMode.valueOf(co.optString("layoutMode", "BLUR_BG")) }.getOrDefault(CanvasLayoutMode.BLUR_BG),
+                        blurRadius = co.optDouble("blurRadius", 16.0).toFloat().coerceIn(0f, 25f),
+                        fillBgColorHex = co.optLong("fillBgColorHex", 0xFF000000L),
+                        facecamCorner = runCatching { FacecamCorner.valueOf(co.optString("facecamCorner", "TOP_LEFT")) }.getOrDefault(FacecamCorner.TOP_LEFT),
+                        gamingTopSplitRatio = co.optDouble("gamingTopSplitRatio", 0.44).toFloat().coerceIn(0.25f, 0.60f),
+                        gamingHumanOnTop = co.optBoolean("gamingHumanOnTop", true),
+                        gamingHumanRect = co.optJSONObject("gamingHumanRect")?.let { r ->
+                            NormalizedCropRect(
+                                r.optDouble("left", 0.02).toFloat().coerceIn(0f, 0.92f),
+                                r.optDouble("top", 0.06).toFloat().coerceIn(0f, 0.92f),
+                                r.optDouble("right", 0.36).toFloat().coerceIn(0.08f, 1f),
+                                r.optDouble("bottom", 0.48).toFloat().coerceIn(0.08f, 1f)
+                            )
+                        } ?: NormalizedCropRect(0.02f, 0.06f, 0.36f, 0.48f),
+                        gamingGameRect = co.optJSONObject("gamingGameRect")?.let { r ->
+                            NormalizedCropRect(
+                                r.optDouble("left", 0.18).toFloat().coerceIn(0f, 0.92f),
+                                r.optDouble("top", 0.02).toFloat().coerceIn(0f, 0.92f),
+                                r.optDouble("right", 0.88).toFloat().coerceIn(0.08f, 1f),
+                                r.optDouble("bottom", 0.98).toFloat().coerceIn(0.08f, 1f)
+                            )
+                        } ?: NormalizedCropRect(0.18f, 0.02f, 0.88f, 0.98f),
+                        faceTrackCenterX = co.optDouble("faceTrackCenterX", 0.5).toFloat().coerceIn(0.15f, 0.85f),
+                        pipCorner = runCatching { FacecamCorner.valueOf(co.optString("pipCorner", "TOP_RIGHT")) }.getOrDefault(FacecamCorner.TOP_RIGHT),
+                        pipScale = co.optDouble("pipScale", 0.34).toFloat().coerceIn(0.22f, 0.46f),
                         resolution = runCatching { ExportResolution.valueOf(co.optString("resolution", "HD_720")) }.getOrDefault(ExportResolution.HD_720),
+                        hookBannerEnabled = co.optBoolean("hookBannerEnabled", true),
+                        hookVariety = runCatching { HookVariety.valueOf(co.optString("hookVariety", "CURIOSITY_GAP")) }.getOrDefault(HookVariety.CURIOSITY_GAP),
+                        hookFont = runCatching { CaptionFont.valueOf(co.optString("hookFont", "INTER_BLACK")) }.getOrDefault(CaptionFont.INTER_BLACK),
+                        hookBgColorHex = co.optLong("hookBgColorHex", 0xFF141414L),
+                        showHookBackground = co.optBoolean("showHookBackground", false),
+                        hookTextColorHex = co.optLong("hookTextColorHex", 0xFFFACC15L),
+                        hookPosX = co.optDouble("hookPosX", 0.5).toFloat().coerceIn(0.15f, 0.85f),
+                        hookPosY = co.optDouble("hookPosY", 0.14).toFloat().coerceIn(0.08f, 0.85f),
+                        hookScale = co.optDouble("hookScale", 1.0).toFloat().coerceIn(0.5f, 2.0f),
                         captionsEnabled = co.optBoolean("captionsEnabled", true),
+                        forceUppercase = co.optBoolean("forceUppercase", true),
                         captionLanguage = runCatching { CaptionLanguage.valueOf(co.optString("captionLanguage", "TANGLISH")) }.getOrDefault(CaptionLanguage.TANGLISH),
                         captionFont = runCatching { CaptionFont.valueOf(co.optString("captionFont", "INTER_BLACK")) }.getOrDefault(CaptionFont.INTER_BLACK),
                         captionAnimation = runCatching { CaptionAnimation.valueOf(co.optString("captionAnimation", "POP_BOUNCE")) }.getOrDefault(CaptionAnimation.POP_BOUNCE),
                         activeWordColorHex = co.optLong("activeWordColorHex", 0xFFFACC15L),
+                        inactiveWordColorHex = co.optLong("inactiveWordColorHex", 0xFFFFFFFFL),
+                        showCaptionBackground = co.optBoolean("showCaptionBackground", false),
+                        captionBgColorHex = co.optLong("captionBgColorHex", 0x99000000L),
                         captionPosY = co.optDouble("captionPosY", 0.76).toFloat().coerceIn(0.05f, 0.95f),
                         captionScale = co.optDouble("captionScale", 1.0).toFloat().coerceIn(0.5f, 2.0f),
+                        badgeEnabled = co.optBoolean("badgeEnabled", false),
+                        badgeText = co.optString("badgeText", "VIRAL MOMENT"),
+                        badgeColorHex = co.optLong("badgeColorHex", 0xFFEF4444L),
+                        badgePosX = co.optDouble("badgePosX", 0.78).toFloat().coerceIn(0.05f, 0.95f),
+                        badgePosY = co.optDouble("badgePosY", 0.24).toFloat().coerceIn(0.05f, 0.95f),
+                        badgeScale = co.optDouble("badgeScale", 1.0).toFloat().coerceIn(0.5f, 2.0f),
+                        filterPreset = runCatching { VideoFilterPreset.valueOf(co.optString("filterPreset", "NORMAL")) }.getOrDefault(VideoFilterPreset.NORMAL),
                         playbackSpeed = co.optDouble("playbackSpeed", 1.0).toFloat().coerceIn(0.25f, 3.0f),
                         brandLogoUriString = co.optString("brandLogoUriString", ""),
                         brandLogoShape = runCatching { BrandLogoShape.valueOf(co.optString("brandLogoShape", "SQUARE")) }.getOrDefault(BrandLogoShape.SQUARE),
@@ -178,14 +222,50 @@ class HistoryRepository(private val context: Context) {
                             put("hookText", es.hookText)
                             put("isVertical916", es.isVertical916)
                             put("layoutMode", es.layoutMode.name)
+                            put("blurRadius", es.blurRadius.toDouble())
+                            put("fillBgColorHex", es.fillBgColorHex)
+                            put("facecamCorner", es.facecamCorner.name)
+                            put("gamingTopSplitRatio", es.gamingTopSplitRatio.toDouble())
+                            put("gamingHumanOnTop", es.gamingHumanOnTop)
+                            put("gamingHumanRect", JSONObject().apply {
+                                put("left", es.gamingHumanRect.left.toDouble()); put("top", es.gamingHumanRect.top.toDouble())
+                                put("right", es.gamingHumanRect.right.toDouble()); put("bottom", es.gamingHumanRect.bottom.toDouble())
+                            })
+                            put("gamingGameRect", JSONObject().apply {
+                                put("left", es.gamingGameRect.left.toDouble()); put("top", es.gamingGameRect.top.toDouble())
+                                put("right", es.gamingGameRect.right.toDouble()); put("bottom", es.gamingGameRect.bottom.toDouble())
+                            })
+                            put("faceTrackCenterX", es.faceTrackCenterX.toDouble())
+                            put("pipCorner", es.pipCorner.name)
+                            put("pipScale", es.pipScale.toDouble())
                             put("resolution", es.resolution.name)
+                            put("hookBannerEnabled", es.hookBannerEnabled)
+                            put("hookVariety", es.hookVariety.name)
+                            put("hookFont", es.hookFont.name)
+                            put("hookBgColorHex", es.hookBgColorHex)
+                            put("showHookBackground", es.showHookBackground)
+                            put("hookTextColorHex", es.hookTextColorHex)
+                            put("hookPosX", es.hookPosX.toDouble())
+                            put("hookPosY", es.hookPosY.toDouble())
+                            put("hookScale", es.hookScale.toDouble())
                             put("captionsEnabled", es.captionsEnabled)
+                            put("forceUppercase", es.forceUppercase)
                             put("captionLanguage", es.captionLanguage.name)
                             put("captionFont", es.captionFont.name)
                             put("captionAnimation", es.captionAnimation.name)
                             put("activeWordColorHex", es.activeWordColorHex)
+                            put("inactiveWordColorHex", es.inactiveWordColorHex)
+                            put("showCaptionBackground", es.showCaptionBackground)
+                            put("captionBgColorHex", es.captionBgColorHex)
                             put("captionPosY", es.captionPosY.toDouble())
                             put("captionScale", es.captionScale.toDouble())
+                            put("badgeEnabled", es.badgeEnabled)
+                            put("badgeText", es.badgeText)
+                            put("badgeColorHex", es.badgeColorHex)
+                            put("badgePosX", es.badgePosX.toDouble())
+                            put("badgePosY", es.badgePosY.toDouble())
+                            put("badgeScale", es.badgeScale.toDouble())
+                            put("filterPreset", es.filterPreset.name)
                             put("playbackSpeed", es.playbackSpeed.toDouble())
                             put("brandLogoUriString", es.brandLogoUriString)
                             put("brandLogoShape", es.brandLogoShape.name)

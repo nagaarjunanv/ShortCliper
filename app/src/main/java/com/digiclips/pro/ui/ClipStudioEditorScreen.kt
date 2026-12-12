@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -56,6 +57,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -65,6 +68,7 @@ import com.digiclips.pro.editor.*
 import com.digiclips.pro.video.WordCue
 import kotlinx.coroutines.delay
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -228,6 +232,17 @@ fun ClipStudioEditorScreen(
                             active: Boolean,
                             onUpdate: (NormalizedCropRect) -> Unit
                         ) {
+                            val latestRect by rememberUpdatedState(rect)
+                            val handles = listOf(
+                                CropResizeHandle.TOP_LEFT to Alignment.TopStart,
+                                CropResizeHandle.TOP to Alignment.TopCenter,
+                                CropResizeHandle.TOP_RIGHT to Alignment.TopEnd,
+                                CropResizeHandle.LEFT to Alignment.CenterStart,
+                                CropResizeHandle.RIGHT to Alignment.CenterEnd,
+                                CropResizeHandle.BOTTOM_LEFT to Alignment.BottomStart,
+                                CropResizeHandle.BOTTOM to Alignment.BottomCenter,
+                                CropResizeHandle.BOTTOM_RIGHT to Alignment.BottomEnd
+                            )
                             val leftPx = (rect.left * boxW).roundToInt()
                             val topPx = (rect.top * boxH).roundToInt()
                             val wDp = with(androidx.compose.ui.platform.LocalDensity.current) { ((rect.right - rect.left) * boxW).toDp() }
@@ -237,19 +252,13 @@ fun ClipStudioEditorScreen(
                                 modifier = Modifier
                                     .offset { IntOffset(leftPx, topPx) }
                                     .size(wDp, hDp)
-                                    .background(boxColor.copy(alpha = if (active) 0.22f else 0.10f))
+                                    .background(boxColor.copy(alpha = if (active) 0.18f else 0.08f))
                                     .border(if (active) 2.dp else 1.5.dp, boxColor)
-                                    .pointerInput(active) {
+                                    .pointerInput(active, boxW, boxH) {
                                         if (!active) return@pointerInput
                                         detectDragGestures { change, drag ->
                                             change.consume()
-                                            val dx = drag.x / boxW
-                                            val dy = drag.y / boxH
-                                            val curW = (rect.right - rect.left).coerceAtLeast(0.12f)
-                                            val curH = (rect.bottom - rect.top).coerceAtLeast(0.15f)
-                                            val nl = (rect.left + dx).coerceIn(0f, 1f - curW)
-                                            val nt = (rect.top + dy).coerceIn(0f, 1f - curH)
-                                            onUpdate(NormalizedCropRect(nl, nt, nl + curW, nt + curH))
+                                            onUpdate(CropRectEditor.move(latestRect, drag.x / boxW, drag.y / boxH))
                                         }
                                     }
                             ) {
@@ -258,28 +267,26 @@ fun ClipStudioEditorScreen(
                                     color = Color.Black,
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(3.dp)
+                                    modifier = Modifier.align(Alignment.TopStart).padding(3.dp)
                                         .background(boxColor, RoundedCornerShape(4.dp))
                                         .padding(horizontal = 4.dp, vertical = 1.dp)
                                 )
                                 if (active) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .size(16.dp)
-                                            .background(Color.White, CircleShape)
-                                            .border(2.dp, boxColor, CircleShape)
-                                            .pointerInput(Unit) {
-                                                detectDragGestures { change, drag ->
-                                                    change.consume()
-                                                    val nr = (rect.right + drag.x / boxW).coerceIn(rect.left + 0.14f, 1f)
-                                                    val nb = (rect.bottom + drag.y / boxH).coerceIn(rect.top + 0.16f, 1f)
-                                                    onUpdate(rect.copy(right = nr, bottom = nb))
+                                    handles.forEach { (handle, alignment) ->
+                                        Box(
+                                            modifier = Modifier
+                                                .align(alignment)
+                                                .size(14.dp)
+                                                .background(Color.White, CircleShape)
+                                                .border(2.dp, boxColor, CircleShape)
+                                                .pointerInput(handle, boxW, boxH) {
+                                                    detectDragGestures { change, drag ->
+                                                        change.consume()
+                                                        onUpdate(CropRectEditor.resize(latestRect, handle, drag.x / boxW, drag.y / boxH))
+                                                    }
                                                 }
-                                            }
-                                    )
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -458,31 +465,15 @@ fun ClipStudioEditorScreen(
                         if (state.sourceUriString.isNotBlank()) {
                             when (state.layoutMode) {
                                 CanvasLayoutMode.GAMING_SPLIT -> {
+                                    val topWeight = state.gamingTopSplitRatio.coerceIn(0.25f, 0.60f)
                                     Column(Modifier.fillMaxSize()) {
-                                        AndroidView(
-                                            factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
-                                                player = blurBgPlayer
-                                                useController = false
-                                                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                            } },
-                                            update = { view ->
-                                                if (view.player !== blurBgPlayer) view.player = blurBgPlayer
-                                                view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                            },
-                                            modifier = Modifier.fillMaxWidth().weight(state.gamingTopSplitRatio.coerceIn(0.25f, 0.55f))
-                                        )
-                                        AndroidView(
-                                            factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
-                                                player = exoPlayer
-                                                useController = false
-                                                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                            } },
-                                            update = { view ->
-                                                if (view.player !== exoPlayer) view.player = exoPlayer
-                                                view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                            },
-                                            modifier = Modifier.fillMaxWidth().weight(1f - state.gamingTopSplitRatio.coerceIn(0.25f, 0.55f))
-                                        )
+                                        if (state.gamingHumanOnTop) {
+                                            GamingCropPreviewPlayer(blurBgPlayer, state.gamingHumanRect, Modifier.fillMaxWidth().weight(topWeight))
+                                            GamingCropPreviewPlayer(exoPlayer, state.gamingGameRect, Modifier.fillMaxWidth().weight(1f - topWeight))
+                                        } else {
+                                            GamingCropPreviewPlayer(exoPlayer, state.gamingGameRect, Modifier.fillMaxWidth().weight(topWeight))
+                                            GamingCropPreviewPlayer(blurBgPlayer, state.gamingHumanRect, Modifier.fillMaxWidth().weight(1f - topWeight))
+                                        }
                                     }
                                 }
                                 CanvasLayoutMode.BLUR_BG -> {
@@ -1292,7 +1283,7 @@ fun ClipStudioEditorScreen(
             onDismissRequest = { showExportPreview = false },
             containerColor = sc.surface,
             title = {
-                Text("Before Export Preview", color = sc.textPrimary, fontWeight = FontWeight.Bold)
+                Text("Export Preview & Confirmation", color = sc.textPrimary, fontWeight = FontWeight.Bold)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1305,24 +1296,44 @@ fun ClipStudioEditorScreen(
                             .border(1.dp, sc.border, RoundedCornerShape(14.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        AndroidView(
-                            factory = { ctx ->
-                                PlayerView(ctx).apply {
-                                    useController = false
-                                    player = exoPlayer
-                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                }
-                            },
-                            update = { if (it.player !== exoPlayer) it.player = exoPlayer },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
+                        if (state.layoutMode == CanvasLayoutMode.GAMING_SPLIT) {
+                            val topWeight = state.gamingTopSplitRatio.coerceIn(0.25f, 0.60f)
+                            Column(
+                                Modifier.fillMaxSize().graphicsLayer {
                                     scaleX = kfScale
                                     scaleY = kfScale
                                     translationX = kfTx
                                     translationY = kfTy
                                 }
-                        )
+                            ) {
+                                if (state.gamingHumanOnTop) {
+                                    GamingCropPreviewPlayer(blurBgPlayer, state.gamingHumanRect, Modifier.fillMaxWidth().weight(topWeight))
+                                    GamingCropPreviewPlayer(exoPlayer, state.gamingGameRect, Modifier.fillMaxWidth().weight(1f - topWeight))
+                                } else {
+                                    GamingCropPreviewPlayer(exoPlayer, state.gamingGameRect, Modifier.fillMaxWidth().weight(topWeight))
+                                    GamingCropPreviewPlayer(blurBgPlayer, state.gamingHumanRect, Modifier.fillMaxWidth().weight(1f - topWeight))
+                                }
+                            }
+                        } else {
+                            AndroidView(
+                                factory = { ctx ->
+                                    PlayerView(ctx).apply {
+                                        useController = false
+                                        player = exoPlayer
+                                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    }
+                                },
+                                update = { if (it.player !== exoPlayer) it.player = exoPlayer },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleX = kfScale
+                                        scaleY = kfScale
+                                        translationX = kfTx
+                                        translationY = kfTy
+                                    }
+                            )
+                        }
                         if (logoBitmap != null) {
                             val isCircle = state.brandLogoShape == BrandLogoShape.CIRCLE
                             val align = when (state.brandLogoCorner) {
@@ -1388,4 +1399,71 @@ fun ClipStudioEditorScreen(
         )
     }
 
+}
+
+
+/** Preview one normalized source crop in a clipped destination viewport, matching the export crop intent. */
+@Composable
+private fun GamingCropPreviewPlayer(
+    player: ExoPlayer,
+    crop: NormalizedCropRect,
+    modifier: Modifier = Modifier
+) {
+    val videoSizeState = remember(player) { mutableStateOf(player.videoSize) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                videoSizeState.value = videoSize
+            }
+        }
+        player.addListener(listener)
+        videoSizeState.value = player.videoSize
+        onDispose { player.removeListener(listener) }
+    }
+    BoxWithConstraints(modifier = modifier.clipToBounds().background(Color.Black)) {
+        val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val heightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val videoSize = videoSizeState.value
+        val sourceAspect = if (videoSize.width > 0 && videoSize.height > 0) {
+            (videoSize.width * videoSize.pixelWidthHeightRatio).toFloat() / videoSize.height.toFloat()
+        } else 16f / 9f
+        val viewportAspect = widthPx / heightPx
+        val fittedWidth: Float
+        val fittedHeight: Float
+        if (sourceAspect >= viewportAspect) {
+            fittedWidth = widthPx
+            fittedHeight = widthPx / sourceAspect
+        } else {
+            fittedHeight = heightPx
+            fittedWidth = heightPx * sourceAspect
+        }
+        val safeLeft = crop.left.coerceIn(0f, 0.92f)
+        val safeTop = crop.top.coerceIn(0f, 0.92f)
+        val safeRight = crop.right.coerceIn(safeLeft + 0.08f, 1f)
+        val safeBottom = crop.bottom.coerceIn(safeTop + 0.08f, 1f)
+        val cropWidth = safeRight - safeLeft
+        val cropHeight = safeBottom - safeTop
+        val centerX = (safeLeft + safeRight) / 2f
+        val centerY = (safeTop + safeBottom) / 2f
+        val cropScale = max(widthPx / (fittedWidth * cropWidth), heightPx / (fittedHeight * cropHeight))
+
+        AndroidView(
+            factory = { ctx -> PlayerView(ctx).apply {
+                useController = false
+                this.player = player
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                setShutterBackgroundColor(android.graphics.Color.BLACK)
+            } },
+            update = { view ->
+                if (view.player !== player) view.player = player
+                view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            },
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                scaleX = cropScale
+                scaleY = cropScale
+                translationX = (0.5f - centerX) * fittedWidth * cropScale
+                translationY = (0.5f - centerY) * fittedHeight * cropScale
+            }
+        )
+    }
 }

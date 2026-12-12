@@ -1,8 +1,8 @@
 # DigiClips Pro — 100% On-Device AI Video Editor
 
-> **21.5.0 source update:** YouTube VOD and Live now have explicit source modes and use the recovered DigiClips 1.0.15 Python engines as the primary discovery/capture pipeline. VOD runs metadata/subtitle/engagement analysis before selected HLS/DASH window downloads. Live mode polls actual chat activity and captures HLS only after a detected spike. See `APK_NATIVE_PIPELINE_21.5.0.md` and `SOURCE_CHANGELOG_21.5.0.md`.
+> **21.5.1 source update:** YouTube VOD and Live now have explicit source modes and use the recovered DigiClips 1.0.15 Python engines as the primary discovery/capture pipeline. VOD runs metadata/subtitle/engagement analysis before selected HLS/DASH window downloads. Live mode polls actual chat activity and captures HLS only after a detected spike. See `APK_NATIVE_PIPELINE_21.5.0.md`, `SOURCE_CHANGELOG_21.5.0.md`, and `SOURCE_CHANGELOG_21.5.1.md`.
 >
-> **Important boundaries:** Android Gradle build and real-device tests have not been run in this environment. This is a source ZIP, not an APK. The recovered APK's compiled Kotlin neural runtime is not reconstructed from DEX strings. Local-file processing still uses the existing Pro local pipeline because the APK's local Kotlin implementation is compiled and its source was not available; only YouTube VOD and Live have been replaced with the recovered APK-native routes.
+> **Important boundaries:** Android Gradle build and real-device tests have not been run in this environment. This is a source ZIP, not an APK. The recovered APK's compiled Kotlin neural runtime is not reconstructed from DEX strings. Local-file processing still uses the existing Pro local pipeline because the APK's local Kotlin implementation is compiled and its source was not available; local ASR moments now use the recovered APK content-moment scorer as the primary selection source when available, with Qwen retained as a no-transcript/no-moment fallback. See `FEATURE_AUDIT_21.5.1.md` for remaining release blockers and gaming-preview repairs.
 
 Free, ad-free, watermark-free Android AI video clipper and studio editor.
 
