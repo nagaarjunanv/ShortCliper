@@ -422,8 +422,9 @@ fun HomeScreen(
     val context = LocalContext.current
     var videoUrl by remember { mutableStateOf("") }
     var sourceMode by remember { mutableStateOf(SourceMode.LOCAL) }
+    var showCreativeSettings by remember { mutableStateOf(false) }
     val activeModelId = storage.getActiveModelId()
-    val activeModelName = ModelCatalog.models.firstOrNull { it.id == activeModelId }?.name ?: "None (Tap Model Manager)"
+    val activeModelName = ModelCatalog.models.firstOrNull { it.id == activeModelId }?.name ?: "Choose an AI model"
     val activeBrand = remember(brandRepo) { brandRepo.getActivePreset() }
 
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -432,12 +433,39 @@ fun HomeScreen(
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             val retriever = MediaMetadataRetriever()
-            val durationMs = runCatching {
+            val durationMs = try {
                 retriever.setDataSource(context, uri)
                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 30_000L
-            }.getOrDefault(30_000L)
-            retriever.release()
+            } catch (_: Exception) {
+                30_000L
+            } finally {
+                runCatching { retriever.release() }
+            }
             onPickLocalVideo(uri, durationMs)
+        }
+    }
+
+    @Composable
+    fun SectionCard(content: @Composable ColumnScope.() -> Unit) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = sc.surface),
+            border = BorderStroke(1.dp, sc.border),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(13.dp), content = content)
+        }
+    }
+
+    @Composable
+    fun SectionHeading(title: String, subtitle: String? = null, trailing: (@Composable () -> Unit)? = null) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, color = sc.textPrimary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                if (!subtitle.isNullOrBlank()) Text(subtitle, color = sc.textSecondary, style = MaterialTheme.typography.bodySmall)
+            }
+            trailing?.invoke()
         }
     }
 
@@ -446,242 +474,154 @@ fun HomeScreen(
         containerColor = sc.bg,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = sc.surface, titleContentColor = sc.textPrimary),
-                title = { Text("DigiClips Pro", fontWeight = FontWeight.Bold) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = sc.bg, titleContentColor = sc.textPrimary),
+                title = {
+                    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                        Text("DigiClips", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+                        Text("CREATOR WORKSPACE", style = MaterialTheme.typography.labelSmall, color = sc.textSecondary, fontWeight = FontWeight.Bold)
+                    }
+                },
                 actions = {
-                    TextButton(onClick = onToggleTheme) {
-                        Text(if (isDarkStudio) "Light" else "Dark", color = sc.textSecondary, fontWeight = FontWeight.SemiBold)
-                    }
-                    TextButton(onClick = onOpenHistory) {
-                        Text("History", fontWeight = FontWeight.Bold, color = sc.accent)
-                    }
+                    TextButton(onClick = onToggleTheme) { Text(if (isDarkStudio) "Light" else "Dark", color = sc.textSecondary) }
+                    TextButton(onClick = onOpenHistory) { Text("Projects", color = sc.accent, fontWeight = FontWeight.Bold) }
                 }
             )
         }
     ) { innerPadding ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.fillMaxSize().padding(innerPadding).verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.horizontalGradient(listOf(Color(0xFF4F46E5), Color(0xFF7C3AED), Color(0xFF2563EB))),
-                        RoundedCornerShape(18.dp)
-                    )
-                    .padding(16.dp)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(26.dp),
+                colors = CardDefaults.cardColors(containerColor = sc.surfaceElevated),
+                border = BorderStroke(1.dp, sc.border)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("ON-DEVICE VIRAL STUDIO", color = Color(0xFFE0E7FF), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                    Text("Turn Long Videos into Viral Shorts", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("Qwen 2.5 / Gemma 4 · VAD · Whisper · Audio & Visual Signals", color = Color(0xFFC7D2FE), style = MaterialTheme.typography.bodySmall)
+                Box(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(sc.accent.copy(alpha = 0.22f), sc.surfaceElevated, sc.surface)))) {
+                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Surface(color = sc.accentSoft, shape = RoundedCornerShape(50)) {
+                            Text("ON-DEVICE VIDEO STUDIO", Modifier.padding(horizontal = 11.dp, vertical = 6.dp), color = sc.accent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                        Text("Make your next\nstandout moment.", color = sc.textPrimary, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
+                        Text("Find the strongest moments, shape the story, and export ready-to-post clips.", color = sc.textSecondary, style = MaterialTheme.typography.bodyMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = onOpenModels, shape = RoundedCornerShape(13.dp), border = BorderStroke(1.dp, sc.border)) {
+                                Text("AI Brain", color = sc.textPrimary)
+                            }
+                            OutlinedButton(onClick = onOpenBrandStudio, shape = RoundedCornerShape(13.dp), border = BorderStroke(1.dp, sc.border)) {
+                                Text("Brand Studio", color = sc.textPrimary)
+                            }
+                        }
+                    }
                 }
             }
 
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = sc.surface),
-                border = BorderStroke(1.dp, sc.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("VIDEO SOURCE", style = MaterialTheme.typography.labelSmall, color = sc.accent, fontWeight = FontWeight.Bold)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(SourceMode.LOCAL, SourceMode.YOUTUBE_VOD, SourceMode.LIVE_STREAM).forEach { mode ->
-                            FilterChip(
-                                selected = sourceMode == mode,
-                                onClick = { sourceMode = mode },
-                                label = { Text(when (mode) {
-                                    SourceMode.LOCAL -> "Local"
-                                    SourceMode.YOUTUBE_VOD -> "YouTube VOD"
-                                    SourceMode.LIVE_STREAM -> "Live Stream"
-                                }, style = MaterialTheme.typography.labelSmall) },
-                                modifier = Modifier.weight(1f)
-                            )
+            SectionCard {
+                SectionHeading("Start a project", "Choose where your footage comes from")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    listOf(SourceMode.LOCAL, SourceMode.YOUTUBE_VOD, SourceMode.LIVE_STREAM).forEach { mode ->
+                        val selected = sourceMode == mode
+                        val label = when (mode) { SourceMode.LOCAL -> "Device"; SourceMode.YOUTUBE_VOD -> "YouTube"; SourceMode.LIVE_STREAM -> "Live" }
+                        Surface(
+                            onClick = { sourceMode = mode },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) sc.accentSoft else sc.surfaceElevated,
+                            border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) sc.accent else sc.border)
+                        ) {
+                            Column(Modifier.padding(vertical = 12.dp, horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(when (mode) { SourceMode.LOCAL -> "▣"; SourceMode.YOUTUBE_VOD -> "▶"; SourceMode.LIVE_STREAM -> "●" }, color = if (selected) sc.accent else sc.textSecondary, style = MaterialTheme.typography.titleLarge)
+                                Text(label, color = if (selected) sc.accent else sc.textPrimary, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
-                    if (sourceMode == SourceMode.LOCAL) {
-                        Button(
-                            onClick = { videoPicker.launch(arrayOf("video/*")) },
-                            colors = ButtonDefaults.buttonColors(containerColor = sc.accent),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().height(48.dp)
-                        ) { Text("Choose Video from Gallery", fontWeight = FontWeight.SemiBold) }
-                    } else {
+                }
+                when (sourceMode) {
+                    SourceMode.LOCAL -> {
+                        Text("Select a video from your device. Long recordings are supported within available storage and device limits.", color = sc.textSecondary, style = MaterialTheme.typography.bodySmall)
+                        Button(onClick = { videoPicker.launch(arrayOf("video/*")) }, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(15.dp), colors = ButtonDefaults.buttonColors(containerColor = sc.accent)) {
+                            Text("Choose video", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    SourceMode.YOUTUBE_VOD, SourceMode.LIVE_STREAM -> {
                         OutlinedTextField(
                             value = videoUrl,
                             onValueChange = { videoUrl = it },
-                            label = { Text(if (sourceMode == SourceMode.LIVE_STREAM) "Paste YouTube Live URL" else "Paste YouTube Video URL") },
-                            placeholder = { Text("https://www.youtube.com/live/...") },
                             modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            label = { Text(if (sourceMode == SourceMode.LIVE_STREAM) "Live stream URL" else "YouTube video URL") },
+                            placeholder = { Text(if (sourceMode == SourceMode.LIVE_STREAM) "youtube.com/live/..." else "youtube.com/watch?v=...") }
                         )
                         Text(
-                            if (sourceMode == SourceMode.LIVE_STREAM)
-                                "Checks that the stream is live, monitors chat activity, then captures an HLS clip when a real spike is detected."
-                            else
-                                "Uses the recovered APK workflow: metadata and timed captions first, then selected HLS/DASH clip windows.",
+                            if (sourceMode == SourceMode.LIVE_STREAM) "Monitor the live chat and capture moments when audience activity rises. The stream must be publicly accessible."
+                            else "Review video metadata and available timed signals before downloading selected moments.",
                             color = sc.textSecondary, style = MaterialTheme.typography.bodySmall
                         )
                     }
                 }
             }
 
-            // AI Brain + Brand Studio Quick Cards
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Card(
-                    onClick = onOpenModels,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = sc.surface),
-                    border = BorderStroke(1.dp, sc.border),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("AI BRAIN", style = MaterialTheme.typography.labelSmall, color = sc.accent, fontWeight = FontWeight.Bold)
-                        Text(activeModelName.substringBefore(" ("), color = sc.textPrimary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, maxLines = 1)
-                        Text("Qwen 2.5 · Gemma 4 · VAD", color = sc.textSecondary, style = MaterialTheme.typography.labelSmall)
+            SectionCard {
+                SectionHeading("Output", "Set the clip count, duration and delivery format")
+                Text("CLIPS", color = sc.textSecondary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    (1..5).forEach { n ->
+                        FilterChip(selected = config.numClips == n, onClick = { onConfigChange(config.copy(numClips = n)) }, label = { Text("$n") }, modifier = Modifier.weight(1f))
                     }
                 }
-                Card(
-                    onClick = onOpenBrandStudio,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = sc.surface),
-                    border = BorderStroke(1.dp, sc.border),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("BRAND STUDIO", style = MaterialTheme.typography.labelSmall, color = sc.accent, fontWeight = FontWeight.Bold)
-                        Text(activeBrand.name, color = sc.textPrimary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, maxLines = 1)
-                        Text("Logo · Text · Watermark", color = sc.textSecondary, style = MaterialTheme.typography.labelSmall)
+                Text("LENGTH PER CLIP", color = sc.textSecondary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    listOf(20, 30, 40, 60).forEach { sec ->
+                        FilterChip(selected = config.clipDurationSec == sec, onClick = { onConfigChange(config.copy(clipDurationSec = sec)) }, label = { Text("${sec}s") }, modifier = Modifier.weight(1f))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = config.isVertical916, onClick = { onConfigChange(config.copy(isVertical916 = true)) }, label = { Text("9:16 Shorts") }, modifier = Modifier.weight(1f))
+                    FilterChip(selected = !config.isVertical916, onClick = { onConfigChange(config.copy(isVertical916 = false)) }, label = { Text("16:9 Wide") }, modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    ExportResolution.entries.forEach { res ->
+                        FilterChip(selected = config.resolution == res, onClick = { onConfigChange(config.copy(resolution = res)) }, label = { Text(res.label.substringBefore(" ")) }, modifier = Modifier.weight(1f))
                     }
                 }
             }
 
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = sc.surface),
-                border = BorderStroke(1.dp, sc.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Dynamic Auto-Captions", color = sc.textPrimary, fontWeight = FontWeight.Bold)
-                        Switch(checked = config.captionsEnabled, onCheckedChange = { onConfigChange(config.copy(captionsEnabled = it)) })
+            SectionCard {
+                SectionHeading("Creative controls", "Captions and opening hook", trailing = {
+                    TextButton(onClick = { showCreativeSettings = !showCreativeSettings }) { Text(if (showCreativeSettings) "Less" else "Customize", color = sc.accent) }
+                })
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Dynamic captions", color = sc.textPrimary, fontWeight = FontWeight.SemiBold)
+                        Text("Animated word highlighting", color = sc.textSecondary, style = MaterialTheme.typography.bodySmall)
                     }
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Switch(checked = config.captionsEnabled, onCheckedChange = { onConfigChange(config.copy(captionsEnabled = it)) })
+                }
+                if (config.captionsEnabled) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         CaptionLanguage.entries.forEach { lang ->
-                            FilterChip(
-                                selected = config.captionLanguage == lang,
-                                onClick = { onConfigChange(config.copy(captionLanguage = lang)) },
-                                label = { Text(lang.label) }
-                            )
+                            FilterChip(selected = config.captionLanguage == lang, onClick = { onConfigChange(config.copy(captionLanguage = lang)) }, label = { Text(lang.label) })
                         }
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Hook Title Header", color = sc.textPrimary, fontWeight = FontWeight.Bold)
-                        Switch(checked = config.hookEnabled, onCheckedChange = { onConfigChange(config.copy(hookEnabled = it)) })
-                    }
-                    Text("Select Caption Style:", color = sc.textPrimary, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            Triple("Viral Yellow", "VIRAL MOMENT", 0xFFFACC15L),
-                            Triple("Neon Cyan", "NEXT LEVEL", 0xFF22D3EEL),
-                            Triple("Modern Clean", "TRENDING", 0xFFFFFFFFL),
-                            Triple("Energy Lime", "INSANE", 0xFF4ADE80L),
-                            Triple("Sunset Amber", "MUST WATCH", 0xFFFB923CL)
-                        ).forEach { (styleName, sample, hex) ->
-                            val sel = config.activeWordColorHex == hex
-                            Card(
-                                onClick = { onConfigChange(config.copy(activeWordColorHex = hex)) },
-                                border = BorderStroke(if (sel) 2.dp else 1.dp, if (sel) sc.accent else sc.border),
-                                colors = CardDefaults.cardColors(containerColor = if (sel) sc.accentSoft else sc.surfaceElevated)
-                            ) {
-                                Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Box(Modifier.background(Color(0xFF0F172A), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 4.dp)) {
-                                        Text(sample, color = Color(hex), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.ExtraBold)
-                                    }
-                                    Text(styleName, color = sc.textPrimary, style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        }
-                    }
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("WAIT FOR IT! 😱🔥", "HE DID NOT EXPECT THIS 😂", "INSANE CLUTCH 🔥").forEach { preset ->
-                            AssistChip(onClick = { onConfigChange(config.copy(customHookText = preset)) }, label = { Text(preset, style = MaterialTheme.typography.labelSmall) })
-                        }
-                    }
-                    OutlinedTextField(
-                        value = config.customHookText,
-                        onValueChange = { onConfigChange(config.copy(customHookText = it)) },
-                        label = { Text("Custom Hook (blank = AI auto-hook)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
                 }
-            }
-
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = sc.surface),
-                border = BorderStroke(1.dp, sc.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("CLIP OUTPUT", style = MaterialTheme.typography.labelSmall, color = sc.accent, fontWeight = FontWeight.Bold)
-                    Text("Number of Viral Clips", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        (1..5).forEach { n ->
-                            FilterChip(
-                                selected = config.numClips == n,
-                                onClick = { onConfigChange(config.copy(numClips = n)) },
-                                label = { Text("$n") },
-                                modifier = Modifier.weight(1f)
-                            )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Opening hook", color = sc.textPrimary, fontWeight = FontWeight.SemiBold)
+                        Text("Add a title before the main clip", color = sc.textSecondary, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = config.hookEnabled, onCheckedChange = { onConfigChange(config.copy(hookEnabled = it)) })
+                }
+                if (showCreativeSettings) {
+                    Text("HIGHLIGHT COLOUR", color = sc.textSecondary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        listOf("Yellow" to 0xFFFACC15L, "Cyan" to 0xFF22D3EEL, "White" to 0xFFFFFFFFL, "Lime" to 0xFF4ADE80L, "Amber" to 0xFFFB923CL).forEach { (name, hex) ->
+                            FilterChip(selected = config.activeWordColorHex == hex, onClick = { onConfigChange(config.copy(activeWordColorHex = hex)) }, label = { Text(name) })
                         }
                     }
-
-                    Text("Clip Length (Per Clip)", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(20, 30, 40, 60).forEach { sec ->
-                            FilterChip(
-                                selected = config.clipDurationSec == sec,
-                                onClick = { onConfigChange(config.copy(clipDurationSec = sec)) },
-                                label = { Text("${sec}s") },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-
-                    Text("Output Format & Quality", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = config.isVertical916,
-                            onClick = { onConfigChange(config.copy(isVertical916 = true)) },
-                            label = { Text("9:16 Shorts") },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterChip(
-                            selected = !config.isVertical916,
-                            onClick = { onConfigChange(config.copy(isVertical916 = false)) },
-                            label = { Text("16:9 Wide") },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ExportResolution.entries.forEach { res ->
-                            FilterChip(
-                                selected = config.resolution == res,
-                                onClick = { onConfigChange(config.copy(resolution = res)) },
-                                label = { Text(res.label.substringBefore(" ")) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
+                    OutlinedTextField(value = config.customHookText, onValueChange = { onConfigChange(config.copy(customHookText = it)) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), label = { Text("Custom hook (optional)") }, placeholder = { Text("Leave blank to use the selected moment") }, singleLine = false, minLines = 1, maxLines = 2)
                 }
             }
 
@@ -689,28 +629,22 @@ fun HomeScreen(
                 onClick = {
                     when (sourceMode) {
                         SourceMode.LOCAL -> videoPicker.launch(arrayOf("video/*"))
-                        SourceMode.YOUTUBE_VOD -> if (videoUrl.isNotBlank()) onStartFromUrl(videoUrl, SourceMode.YOUTUBE_VOD)
-                        SourceMode.LIVE_STREAM -> if (videoUrl.isNotBlank()) onStartFromUrl(videoUrl, SourceMode.LIVE_STREAM)
+                        SourceMode.YOUTUBE_VOD, SourceMode.LIVE_STREAM -> if (videoUrl.isNotBlank()) onStartFromUrl(videoUrl.trim(), sourceMode)
                     }
                 },
                 enabled = sourceMode == SourceMode.LOCAL || videoUrl.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = sc.accent),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().height(54.dp)
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+                shape = RoundedCornerShape(17.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = sc.accent)
             ) {
-                Text(
-                    when (sourceMode) {
-                        SourceMode.LOCAL -> "Analyze Local Video"
-                        SourceMode.YOUTUBE_VOD -> "Find & Download Viral Clips"
-                        SourceMode.LIVE_STREAM -> "Start Live Monitoring"
-                    },
-                    fontWeight = FontWeight.Bold
-                )
+                Text(when (sourceMode) { SourceMode.LOCAL -> "Analyze video"; SourceMode.YOUTUBE_VOD -> "Find my best moments"; SourceMode.LIVE_STREAM -> "Start live monitoring" }, fontWeight = FontWeight.Bold)
             }
-
             if (errorText.isNotBlank()) {
-                Text(errorText, style = MaterialTheme.typography.bodySmall, color = sc.danger)
+                Surface(color = sc.danger.copy(alpha = 0.10f), shape = RoundedCornerShape(13.dp), border = BorderStroke(1.dp, sc.danger.copy(alpha = 0.35f))) {
+                    Text(errorText, Modifier.padding(12.dp), color = sc.danger, style = MaterialTheme.typography.bodySmall)
+                }
             }
+            Text("Private by design · Your editing controls stay on this device", Modifier.fillMaxWidth(), color = sc.textSecondary, style = MaterialTheme.typography.labelSmall)
         }
     }
 }

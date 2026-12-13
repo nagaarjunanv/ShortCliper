@@ -1,6 +1,6 @@
-# Build status — DigiClips Pro 21.5.2
+# Build status — DigiClips Pro 21.5.3
 
-- Source version: 21.5.2 (versionCode 35)
+- Source version: 21.5.3 (versionCode 36)
 - Application ID: `com.digiclips.pro`
 - minSdk: 26; targetSdk: 35
 - Python compileall: PASS
@@ -10,10 +10,12 @@
 - APK metadata-first test: PASS
 - Static source contracts: 26/26 PASS
 - Gaming + UX contracts: 23/23 PASS
-- Kotlin crop geometry smoke test: PASS (all handles, edge clamps, min dimensions, invalid persisted values, non-finite deltas, 5,000 randomized resize cases)
+- UI redesign contracts: 20/20 PASS
+- Kotlin crop geometry smoke test: PASS (all eight handles, edge clamps, min dimensions, corrupt persisted values, non-finite deltas, 5,000 randomized resize cases)
 - ZIP integrity: PASS
-- Android Gradle build: NOT RUN — `gradle/wrapper/gradle-wrapper.jar` and `app/libs/sherpa-onnx-2.0.3.aar` are absent; Gradle/Android SDK unavailable.
-- Android device/emulator tests: NOT RUN.
+- MainActivity parser probe: no Kotlin parser/`expecting` diagnostics; unresolved Android/Compose symbols mean this is not a compilation result.
+- Android Gradle build/unit tests: BLOCKED — `gradle/wrapper/gradle-wrapper.jar` is absent; Gradle and Android SDK are unavailable. `app/libs/sherpa-onnx-2.0.3.aar` is also absent.
+- Android device/emulator UI, accessibility, Media3 preview/export parity, real VOD/live capture, process-death and storage-pressure tests: NOT RUN.
 - APK artifact: NOT BUILT.
 
-Static and offline checks do not prove Android compilation, actual touch behaviour, Media3 export parity, real YouTube downloads or live capture. The 226-second ASR time in the supplied screenshot remains a performance profiling item; this patch does not claim to have accelerated transcription.
+Static and offline checks do not prove Android compilation or runtime success. This is a source package, not an installable verified APK.

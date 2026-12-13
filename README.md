@@ -1,4 +1,4 @@
-> **21.5.2 source update:** Gaming preview now uses a transformable texture-backed player, crop move/resize uses one gesture stream, and crop geometry is normalized before preview/export. The processing screen now presents three clear stages and removes the mini-game. See `SOURCE_CHANGELOG_21.5.2.md`, `FEATURE_AUDIT_21.5.2.md`, and `OPEN_SOURCE_REUSE_REVIEW_21.5.2.md`.
+> **21.5.3 source update:** Gaming preview now uses a transformable texture-backed player, crop move/resize uses one gesture stream, and crop geometry is normalized before preview/export. The processing screen now presents three clear stages and removes the mini-game. See `SOURCE_CHANGELOG_21.5.3.md`, `FEATURE_AUDIT_21.5.3.md`, and `OPEN_SOURCE_REUSE_REVIEW_21.5.3.md`.
 
 # DigiClips Pro — 100% On-Device AI Video Editor
 

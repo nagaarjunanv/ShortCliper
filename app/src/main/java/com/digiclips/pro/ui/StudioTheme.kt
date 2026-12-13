@@ -20,28 +20,28 @@ data class StudioPalette(
 
 val DarkStudioPalette = StudioPalette(
     isDark = true,
-    bg = Color(0xFF090D16),
-    surface = Color(0xFF111827),
-    surfaceElevated = Color(0xFF1E293B),
-    border = Color(0xFF283548),
+    bg = Color(0xFF0B0E13),
+    surface = Color(0xFF151A22),
+    surfaceElevated = Color(0xFF1B222D),
+    border = Color(0xFF2B3441),
     textPrimary = Color(0xFFF8FAFC),
     textSecondary = Color(0xFF94A3B8),
-    accent = Color(0xFF818CF8),
-    accentSoft = Color(0xFF1E1B4B),
+    accent = Color(0xFF8AA8FF),
+    accentSoft = Color(0xFF202D49),
     success = Color(0xFF34D399),
     danger = Color(0xFFF87171)
 )
 
 val LightStudioPalette = StudioPalette(
     isDark = false,
-    bg = Color(0xFFF8FAFC),
+    bg = Color(0xFFF4F6F9),
     surface = Color(0xFFFFFFFF),
-    surfaceElevated = Color(0xFFF1F5F9),
+    surfaceElevated = Color(0xFFEBEFF5),
     border = Color(0xFFE2E8F0),
     textPrimary = Color(0xFF0F172A),
     textSecondary = Color(0xFF64748B),
-    accent = Color(0xFF4F46E5),
-    accentSoft = Color(0xFFEDE9FE),
+    accent = Color(0xFF356AE6),
+    accentSoft = Color(0xFFE5EDFF),
     success = Color(0xFF10B981),
     danger = Color(0xFFDC2626)
 )
