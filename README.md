@@ -1,3 +1,5 @@
+> **21.5.2 source update:** Gaming preview now uses a transformable texture-backed player, crop move/resize uses one gesture stream, and crop geometry is normalized before preview/export. The processing screen now presents three clear stages and removes the mini-game. See `SOURCE_CHANGELOG_21.5.2.md`, `FEATURE_AUDIT_21.5.2.md`, and `OPEN_SOURCE_REUSE_REVIEW_21.5.2.md`.
+
 # DigiClips Pro — 100% On-Device AI Video Editor
 
 > **21.5.1 source update:** YouTube VOD and Live now have explicit source modes and use the recovered DigiClips 1.0.15 Python engines as the primary discovery/capture pipeline. VOD runs metadata/subtitle/engagement analysis before selected HLS/DASH window downloads. Live mode polls actual chat activity and captures HLS only after a detected spike. See `APK_NATIVE_PIPELINE_21.5.0.md`, `SOURCE_CHANGELOG_21.5.0.md`, and `SOURCE_CHANGELOG_21.5.1.md`.

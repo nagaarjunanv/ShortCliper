@@ -256,9 +256,36 @@ fun ClipStudioEditorScreen(
                                     .border(if (active) 2.dp else 1.5.dp, boxColor)
                                     .pointerInput(active, boxW, boxH) {
                                         if (!active) return@pointerInput
-                                        detectDragGestures { change, drag ->
+                                        var selectedHandle: CropResizeHandle? = null
+                                        val edgeSlop = 24.dp.toPx()
+                                        detectDragGestures(
+                                            onDragStart = { down ->
+                                                val nearLeft = down.x <= edgeSlop
+                                                val nearRight = down.x >= size.width - edgeSlop
+                                                val nearTop = down.y <= edgeSlop
+                                                val nearBottom = down.y >= size.height - edgeSlop
+                                                selectedHandle = when {
+                                                    nearLeft && nearTop -> CropResizeHandle.TOP_LEFT
+                                                    nearRight && nearTop -> CropResizeHandle.TOP_RIGHT
+                                                    nearLeft && nearBottom -> CropResizeHandle.BOTTOM_LEFT
+                                                    nearRight && nearBottom -> CropResizeHandle.BOTTOM_RIGHT
+                                                    nearTop -> CropResizeHandle.TOP
+                                                    nearBottom -> CropResizeHandle.BOTTOM
+                                                    nearLeft -> CropResizeHandle.LEFT
+                                                    nearRight -> CropResizeHandle.RIGHT
+                                                    else -> null
+                                                }
+                                            },
+                                            onDragEnd = { selectedHandle = null },
+                                            onDragCancel = { selectedHandle = null }
+                                        ) { change, drag ->
                                             change.consume()
-                                            onUpdate(CropRectEditor.move(latestRect, drag.x / boxW, drag.y / boxH))
+                                            val latest = latestRect
+                                            val dx = drag.x / boxW
+                                            val dy = drag.y / boxH
+                                            val handle = selectedHandle
+                                            onUpdate(if (handle == null) CropRectEditor.move(latest, dx, dy)
+                                                else CropRectEditor.resize(latest, handle, dx, dy))
                                         }
                                     }
                             ) {
@@ -279,12 +306,7 @@ fun ClipStudioEditorScreen(
                                                 .size(14.dp)
                                                 .background(Color.White, CircleShape)
                                                 .border(2.dp, boxColor, CircleShape)
-                                                .pointerInput(handle, boxW, boxH) {
-                                                    detectDragGestures { change, drag ->
-                                                        change.consume()
-                                                        onUpdate(CropRectEditor.resize(latestRect, handle, drag.x / boxW, drag.y / boxH))
-                                                    }
-                                                }
+                                                
                                         )
                                     }
                                 }
@@ -1437,10 +1459,11 @@ private fun GamingCropPreviewPlayer(
             fittedHeight = heightPx
             fittedWidth = heightPx * sourceAspect
         }
-        val safeLeft = crop.left.coerceIn(0f, 0.92f)
-        val safeTop = crop.top.coerceIn(0f, 0.92f)
-        val safeRight = crop.right.coerceIn(safeLeft + 0.08f, 1f)
-        val safeBottom = crop.bottom.coerceIn(safeTop + 0.08f, 1f)
+        val safeCrop = CropRectEditor.normalize(crop)
+        val safeLeft = safeCrop.left
+        val safeTop = safeCrop.top
+        val safeRight = safeCrop.right
+        val safeBottom = safeCrop.bottom
         val cropWidth = safeRight - safeLeft
         val cropHeight = safeBottom - safeTop
         val centerX = (safeLeft + safeRight) / 2f
@@ -1448,12 +1471,14 @@ private fun GamingCropPreviewPlayer(
         val cropScale = max(widthPx / (fittedWidth * cropWidth), heightPx / (fittedHeight * cropHeight))
 
         AndroidView(
-            factory = { ctx -> PlayerView(ctx).apply {
-                useController = false
-                this.player = player
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                setShutterBackgroundColor(android.graphics.Color.BLACK)
-            } },
+            factory = { ctx ->
+                (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
+                    useController = false
+                    this.player = player
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
+                }
+            },
             update = { view ->
                 if (view.player !== player) view.player = player
                 view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT

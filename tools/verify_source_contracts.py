@@ -1,11 +1,11 @@
-"""Static integration contract checks for DigiClips Pro 21.5.1."""
+"""Static integration contract checks for DigiClips Pro 21.5.2."""
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 read = lambda p: (root / p).read_text(encoding="utf-8")
 checks = {
     "package ID preserved": 'applicationId = "com.digiclips.pro"' in read("app/build.gradle.kts"),
-    "version 21.5.1 / code 34": 'versionCode = 34' in read("app/build.gradle.kts") and 'versionName = "21.5.1"' in read("app/build.gradle.kts"),
+    "version 21.5.2 / code 35": 'versionCode = 35' in read("app/build.gradle.kts") and 'versionName = "21.5.2"' in read("app/build.gradle.kts"),
     "recovered scorer connected to Pro importer": "analyze_extracted_info" in read("app/src/main/python/stream_analyzer.py"),
     "recovered clips returned in import contract": '"foundation_clips"' in read("app/src/main/python/stream_analyzer.py"),
     "Kotlin pipeline consumes recovered clips": 'optJSONArray("foundation_clips")' in read("app/src/main/java/com/digiclips/pro/service/ClipPipelineService.kt"),

@@ -229,10 +229,11 @@ class Media3Clipper(private val context: Context) {
                 val gameTargetH = if (state.gamingHumanOnTop) botH else topH
 
                 fun toMedia3Crop(r: NormalizedCropRect): Crop {
-                    val l = (r.left.coerceIn(0f, 0.90f) * 2f - 1f)
-                    val ri = (r.right.coerceIn((r.left + 0.08f).coerceAtMost(1f), 1f) * 2f - 1f)
-                    val b = (1f - r.bottom.coerceIn((r.top + 0.08f).coerceAtMost(1f), 1f) * 2f)
-                    val t = (1f - r.top.coerceIn(0f, 0.90f) * 2f)
+                    val safe = CropRectEditor.normalize(r)
+                    val l = safe.left * 2f - 1f
+                    val ri = safe.right * 2f - 1f
+                    val b = 1f - safe.bottom * 2f
+                    val t = 1f - safe.top * 2f
                     return Crop(l.coerceIn(-1f, 0.95f), ri.coerceIn(-0.95f, 1f), b.coerceIn(-1f, 0.95f), t.coerceIn(-0.95f, 1f))
                 }
 
