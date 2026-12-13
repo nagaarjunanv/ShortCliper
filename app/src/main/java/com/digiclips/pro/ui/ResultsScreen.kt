@@ -2,7 +2,9 @@ package com.digiclips.pro.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -16,6 +18,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -47,6 +54,7 @@ fun ResultsScreen(
     val context = LocalContext.current
     var selectedIdx by remember { mutableIntStateOf(0) }
     var savedMsg by remember { mutableStateOf<String?>(null) }
+    var showAiNotes by remember { mutableStateOf(false) }
     LaunchedEffect(clips.size) {
         selectedIdx = selectedIdx.coerceIn(0, (clips.size - 1).coerceAtLeast(0))
     }
@@ -123,9 +131,10 @@ fun ResultsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                "${clips.size} Unique Clip(s) Generated • Tap to switch",
-                style = MaterialTheme.typography.labelLarge,
-                color = c.textSecondary
+                "${clips.size} clips ready",
+                style = MaterialTheme.typography.titleSmall,
+                color = c.textSecondary,
+                fontWeight = FontWeight.SemiBold
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 clips.forEachIndexed { idx, _ ->
@@ -220,33 +229,44 @@ fun ResultsScreen(
             )
 
             Card(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = c.surface),
                 border = BorderStroke(1.dp, c.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Text("CLIP NOTES", style = MaterialTheme.typography.labelSmall, color = c.accent, fontWeight = FontWeight.Bold)
                     val sb = active.candidate.storyboard
-                    if (sb.hookContent.isNotBlank() || sb.mainContent.isNotBlank()) {
-                        Text("AI STORYBOARD", style = MaterialTheme.typography.labelSmall, color = c.success, fontWeight = FontWeight.Bold)
-                        if (sb.hookContent.isNotBlank()) {
-                            Text("Hook (0-3s): ${sb.hookContent}", style = MaterialTheme.typography.bodySmall, color = c.textPrimary)
-                        }
-                        if (sb.mainContent.isNotBlank()) {
-                            Text("Main Content: ${sb.mainContent}", style = MaterialTheme.typography.bodySmall, color = c.textPrimary)
-                        }
-                        if (sb.ctaOrPayoff.isNotBlank()) {
-                            Text("Payoff / Twist: ${sb.ctaOrPayoff}", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
-                        }
-                        Spacer(Modifier.height(4.dp))
+                    val hook = sb.hookContent.ifBlank { active.candidate.editorState.hookText }
+                    if (hook.isNotBlank()) {
+                        Text("Opening hook", color = c.textSecondary, style = MaterialTheme.typography.labelSmall)
+                        Text(hook, color = c.textPrimary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     }
-                    Text("AI SUMMARY", style = MaterialTheme.typography.labelSmall, color = c.accent, fontWeight = FontWeight.Bold)
-                    Text(active.candidate.summary, style = MaterialTheme.typography.bodySmall, color = c.textPrimary)
-                    Spacer(Modifier.height(4.dp))
-                    Text("WHY IT WILL GO VIRAL", style = MaterialTheme.typography.labelSmall, color = Color(0xFFF59E0B), fontWeight = FontWeight.Bold)
-                    Text(active.candidate.whyViral, style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
-                    Spacer(Modifier.height(4.dp))
-                    Text(active.candidate.hashtags, style = MaterialTheme.typography.labelSmall, color = c.accent)
+                    if (active.candidate.summary.isNotBlank()) {
+                        Text(active.candidate.summary, color = c.textSecondary, style = MaterialTheme.typography.bodyMedium, maxLines = if (showAiNotes) Int.MAX_VALUE else 3)
+                    }
+                    TextButton(onClick = { showAiNotes = !showAiNotes }, contentPadding = PaddingValues(0.dp)) {
+                        Text(if (showAiNotes) "Hide analysis" else "View AI analysis")
+                    }
+                    AnimatedVisibility(visible = showAiNotes) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (sb.mainContent.isNotBlank()) {
+                                Text("Main moment", color = c.textSecondary, style = MaterialTheme.typography.labelSmall)
+                                Text(sb.mainContent, color = c.textPrimary, style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (sb.ctaOrPayoff.isNotBlank()) {
+                                Text("Payoff", color = c.textSecondary, style = MaterialTheme.typography.labelSmall)
+                                Text(sb.ctaOrPayoff, color = c.textPrimary, style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (active.candidate.whyViral.isNotBlank()) {
+                                Text("Why this moment", color = c.textSecondary, style = MaterialTheme.typography.labelSmall)
+                                Text(active.candidate.whyViral, color = c.textSecondary, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    if (active.candidate.hashtags.isNotBlank()) {
+                        Text(active.candidate.hashtags, color = c.accent, style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
 
@@ -295,29 +315,21 @@ fun ResultsScreen(
                 Text("Edit Clip in Studio", color = Color.White, fontWeight = FontWeight.Bold)
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = { shareClip("com.google.android.youtube") },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFDC2626),
-                        contentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f).height(46.dp)
-                ) {
-                    Text("Share YouTube", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                }
-                Button(
-                    onClick = { shareClip("com.instagram.android") },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFDB2777),
-                        contentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f).height(46.dp)
-                ) {
-                    Text("Share Instagram", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PlatformShareButton(
+                    title = "YouTube",
+                    platform = SharePlatform.YOUTUBE,
+                    container = Color(0xFFE62117),
+                    modifier = Modifier.weight(1f),
+                    onClick = { shareClip("com.google.android.youtube") }
+                )
+                PlatformShareButton(
+                    title = "Instagram",
+                    platform = SharePlatform.INSTAGRAM,
+                    container = Color(0xFFC13584),
+                    modifier = Modifier.weight(1f),
+                    onClick = { shareClip("com.instagram.android") }
+                )
             }
 
             OutlinedButton(
@@ -347,6 +359,52 @@ fun ResultsScreen(
                     Text("Create Another Clip", fontWeight = FontWeight.Bold)
                 }
             }
+        }
+    }
+}
+
+
+private enum class SharePlatform { YOUTUBE, INSTAGRAM }
+
+@Composable
+private fun PlatformShareButton(
+    title: String,
+    platform: SharePlatform,
+    container: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Button(
+        onClick = onClick,
+        modifier = modifier.height(50.dp),
+        shape = RoundedCornerShape(15.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = container, contentColor = Color.White),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        PlatformMark(platform, Modifier.size(22.dp))
+        Spacer(Modifier.width(9.dp))
+        Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+@Composable
+private fun PlatformMark(platform: SharePlatform, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        if (platform == SharePlatform.YOUTUBE) {
+            drawRoundRect(Color.White, topLeft = Offset(w * .06f, h * .19f), size = Size(w * .88f, h * .62f), cornerRadius = CornerRadius(h * .18f))
+            val path = Path().apply {
+                moveTo(w * .43f, h * .34f)
+                lineTo(w * .43f, h * .66f)
+                lineTo(w * .68f, h * .50f)
+                close()
+            }
+            drawPath(path, Color(0xFFE62117))
+        } else {
+            drawRoundRect(Color.White, topLeft = Offset(w * .12f, h * .12f), size = Size(w * .76f, h * .76f), cornerRadius = CornerRadius(w * .22f), style = Stroke(width = w * .09f))
+            drawCircle(Color.White, radius = w * .19f, center = Offset(w * .50f, h * .51f), style = Stroke(width = w * .085f))
+            drawCircle(Color.White, radius = w * .055f, center = Offset(w * .72f, h * .29f))
         }
     }
 }

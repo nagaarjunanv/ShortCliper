@@ -414,7 +414,12 @@ fun ClipStudioEditorScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = sc.surface, titleContentColor = sc.textPrimary),
-                title = { Text("Clip Studio Editor", fontWeight = FontWeight.Bold) },
+                title = {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text("Clip Studio", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                        Text("Edit your moment", color = sc.textSecondary, style = MaterialTheme.typography.labelSmall)
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack, enabled = !isExporting) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = sc.textPrimary)
@@ -426,6 +431,7 @@ fun ClipStudioEditorScreen(
                         enabled = !isExporting && state.sourceUriString.isNotBlank(),
                         border = BorderStroke(1.dp, sc.border),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = sc.textPrimary),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.padding(end = 6.dp)
                     ) {
                         Text("Preview", fontWeight = FontWeight.SemiBold)
@@ -434,6 +440,7 @@ fun ClipStudioEditorScreen(
                         onClick = { onExport(state, editableCues) },
                         enabled = !isExporting && state.sourceUriString.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(containerColor = sc.accent, contentColor = Color.White),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.padding(end = 8.dp)
                     ) {
                         Text(if (isExporting) "Exporting..." else "Export", color = Color.White, fontWeight = FontWeight.Bold)
@@ -444,12 +451,19 @@ fun ClipStudioEditorScreen(
     ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             if (statusMessage.isNotBlank()) {
-                Text(
-                    text = statusMessage,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = sc.accent,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                )
+                Surface(
+                    color = sc.accentSoft,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = statusMessage,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = sc.textPrimary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        maxLines = 2
+                    )
+                }
             }
 
             // 9:16 Live Preview
@@ -848,10 +862,24 @@ fun ClipStudioEditorScreen(
             ScrollableTabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = sc.surface,
-                contentColor = sc.accent
+                contentColor = sc.accent,
+                edgePadding = 12.dp
             ) {
                 tabs.forEachIndexed { index, title ->
-                    Tab(selected = selectedTab == index, onClick = { selectedTab = index }, text = { Text(title) })
+                    Tab(
+                        selected = selectedTab == index,
+                        onClick = { selectedTab = index },
+                        selectedContentColor = sc.accent,
+                        unselectedContentColor = sc.textSecondary,
+                        text = {
+                            Text(
+                                title,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selectedTab == index) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    )
                 }
             }
 

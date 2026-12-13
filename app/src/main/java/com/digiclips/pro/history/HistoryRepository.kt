@@ -7,6 +7,9 @@ import com.digiclips.pro.video.WordCue
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -28,11 +31,26 @@ data class PipelineRunRecord(
 
 class HistoryRepository(private val context: Context) {
     private val historyFile = File(context.filesDir, "clip_history_v1.json")
+    private val backupFile = File(context.filesDir, "clip_history_v1.json.bak")
 
     fun loadAll(): List<PipelineRunRecord> {
-        if (!historyFile.exists()) return emptyList()
+        if (!historyFile.exists() && !backupFile.exists()) return emptyList()
+        val primary = readRecords(historyFile)
+        if (primary != null) return primary
+        // A torn write or interrupted app shutdown must not make history appear empty.
+        val backup = readRecords(backupFile) ?: return emptyList()
+        runCatching {
+            val restoreTemp = File(historyFile.parentFile, historyFile.name + ".restore")
+            Files.copy(backupFile.toPath(), restoreTemp.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            moveReplace(restoreTemp, historyFile)
+        }
+        return backup
+    }
+
+    private fun readRecords(file: File): List<PipelineRunRecord>? {
+        if (!file.isFile || file.length() <= 0L) return null
         return runCatching {
-            val arr = JSONArray(historyFile.readText())
+            val arr = JSONArray(file.readText())
             (0 until arr.length()).map { i ->
                 val obj = arr.getJSONObject(i)
                 val stagesArr = obj.getJSONArray("stages")
@@ -162,7 +180,7 @@ class HistoryRepository(private val context: Context) {
                     cues = cues
                 )
             }
-        }.getOrElse { emptyList() }
+        }.getOrNull()
     }
 
     fun saveRun(sourceLabel: String, stages: List<StageStatusLog>, clips: List<RenderedClipItem>, cues: List<WordCue>) {
@@ -301,6 +319,37 @@ class HistoryRepository(private val context: Context) {
             }
             rootArr.put(obj)
         }
-        historyFile.writeText(rootArr.toString())
+        val parent = historyFile.parentFile
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            throw IllegalStateException("Unable to create history storage directory.")
+        }
+        val temp = File(parent, historyFile.name + ".part")
+        val backupTemp = File(parent, backupFile.name + ".part")
+        try {
+            FileOutputStream(temp).use { stream ->
+                stream.write(rootArr.toString().toByteArray(Charsets.UTF_8))
+                stream.flush()
+                stream.fd.sync()
+            }
+            // Preserve only a parseable previous snapshot. Never replace a good backup
+            // with a corrupt/truncated primary file.
+            if (readRecords(historyFile) != null) {
+                Files.copy(historyFile.toPath(), backupTemp.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                moveReplace(backupTemp, backupFile)
+            }
+            moveReplace(temp, historyFile)
+        } catch (error: Throwable) {
+            temp.delete()
+            backupTemp.delete()
+            throw error
+        }
+    }
+
+    private fun moveReplace(source: File, destination: File) {
+        try {
+            Files.move(source.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+            Files.move(source.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
     }
 }

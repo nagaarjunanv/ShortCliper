@@ -5,7 +5,7 @@ root = Path(__file__).resolve().parents[1]
 read = lambda p: (root / p).read_text(encoding="utf-8")
 checks = {
     "package ID preserved": 'applicationId = "com.digiclips.pro"' in read("app/build.gradle.kts"),
-    "version 21.5.3 / code 36": 'versionCode = 36' in read("app/build.gradle.kts") and 'versionName = "21.5.3"' in read("app/build.gradle.kts"),
+    "version 21.5.5 / code 38": 'versionCode = 38' in read("app/build.gradle.kts") and 'versionName = "21.5.5"' in read("app/build.gradle.kts"),
     "recovered scorer connected to Pro importer": "analyze_extracted_info" in read("app/src/main/python/stream_analyzer.py"),
     "recovered clips returned in import contract": '"foundation_clips"' in read("app/src/main/python/stream_analyzer.py"),
     "Kotlin pipeline consumes recovered clips": 'optJSONArray("foundation_clips")' in read("app/src/main/java/com/digiclips/pro/service/ClipPipelineService.kt"),

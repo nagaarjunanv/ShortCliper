@@ -7,12 +7,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.digiclips.pro.history.PipelineRunRecord
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
     runs: List<PipelineRunRecord>,
@@ -34,37 +38,59 @@ fun HistoryScreen(
     val c = StudioTheme.colors
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var expandedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    val allSelected = runs.isNotEmpty() && selectedIds.size == runs.size
+    var showDeleteAllConfirm by remember { mutableStateOf(false) }
+    var pendingDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val allSelected = runs.isNotEmpty() && selectedIds.containsAll(runs.map { it.id })
+
+    LaunchedEffect(runs.map { it.id }) {
+        val validIds = runs.map { it.id }.toSet()
+        selectedIds = selectedIds.intersect(validIds)
+        expandedIds = expandedIds.intersect(validIds)
+    }
+
+    if (showDeleteAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAllConfirm = false },
+            title = { Text("Delete all history?") },
+            text = { Text("This removes the saved run records. Exported videos are not deleted.") },
+            confirmButton = {
+                TextButton(onClick = { showDeleteAllConfirm = false; onDeleteAll(); selectedIds = emptySet(); expandedIds = emptySet() }) {
+                    Text("Delete all", color = c.danger)
+                }
+            },
+            dismissButton = { TextButton(onClick = { showDeleteAllConfirm = false }) { Text("Cancel") } }
+        )
+    }
+    if (pendingDeleteIds.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { pendingDeleteIds = emptySet() },
+            title = { Text("Delete selected history?") },
+            text = { Text("${pendingDeleteIds.size} run record(s) will be removed. Exported clips remain on your device.") },
+            confirmButton = {
+                TextButton(onClick = { onDeleteRuns(pendingDeleteIds); selectedIds = selectedIds - pendingDeleteIds; expandedIds = expandedIds - pendingDeleteIds; pendingDeleteIds = emptySet() }) {
+                    Text("Delete", color = c.danger)
+                }
+            },
+            dismissButton = { TextButton(onClick = { pendingDeleteIds = emptySet() }) { Text("Cancel") } }
+        )
+    }
 
     Scaffold(
         modifier = Modifier.fillMaxSize().safeDrawingPadding(),
         containerColor = c.bg,
         topBar = {
             TopAppBar(
-                title = { Text("Pipeline History", fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
+                title = { Text("History", fontWeight = FontWeight.Bold) },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
                 actions = {
                     if (runs.isNotEmpty()) {
-                        TextButton(onClick = {
-                            selectedIds = if (allSelected) emptySet() else runs.map { it.id }.toSet()
-                        }) {
-                            Text(if (allSelected) "Clear" else "Select All")
+                        TextButton(onClick = { selectedIds = if (allSelected) emptySet() else runs.map { it.id }.toSet() }) {
+                            Text(if (allSelected) "Clear" else "Select")
                         }
                         if (selectedIds.isNotEmpty()) {
-                            TextButton(onClick = {
-                                onDeleteRuns(selectedIds)
-                                selectedIds = emptySet()
-                            }) {
-                                Text("Delete (${selectedIds.size})", color = Color(0xFFDC2626), fontWeight = FontWeight.Bold)
-                            }
+                            TextButton(onClick = { pendingDeleteIds = selectedIds }) { Text("Delete ${selectedIds.size}", color = c.danger) }
                         } else {
-                            TextButton(onClick = onDeleteAll) {
-                                Text("Delete All", color = Color(0xFFDC2626))
-                            }
+                            TextButton(onClick = { showDeleteAllConfirm = true }) { Text("Clear all", color = c.danger) }
                         }
                     }
                 }
@@ -72,99 +98,83 @@ fun HistoryScreen(
         }
     ) { innerPadding ->
         if (runs.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
-                Text("No pipeline runs yet. Generate a clip to see stage logs & history here.", color = Color(0xFF64748B))
+            Box(Modifier.fillMaxSize().padding(innerPadding).padding(28.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Default.Movie, null, tint = c.textSecondary, modifier = Modifier.size(42.dp))
+                    Text("No projects yet", color = c.textPrimary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("Your finished clips and recent projects will appear here.", color = c.textSecondary, style = MaterialTheme.typography.bodyMedium)
+                }
             }
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = 16.dp),
-                contentPadding = PaddingValues(vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                contentPadding = PaddingValues(vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(runs, key = { it.id }) { run ->
                     val checked = run.id in selectedIds
                     val expanded = run.id in expandedIds
-                    val passCount = run.stages.count { it.passed }
-                    val totalStages = run.stages.size.coerceAtLeast(1)
-
+                    val passed = run.stages.count { it.passed }
+                    val total = run.stages.size.coerceAtLeast(1)
+                    val allPassed = passed == total
                     Card(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(20.dp),
                         colors = CardDefaults.cardColors(containerColor = c.surface),
-                        border = BorderStroke(1.dp, if (checked) Color(0xFF4F46E5) else Color(0xFFE2E8F0)),
+                        border = BorderStroke(1.dp, if (checked) c.accent else c.border),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        expandedIds = if (expanded) expandedIds - run.id else expandedIds + run.id
-                                    },
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = { isChecked ->
-                                        selectedIds = if (isChecked) selectedIds + run.id else selectedIds - run.id
-                                    }
-                                )
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Checkbox(checked = checked, onCheckedChange = { yes -> selectedIds = if (yes) selectedIds + run.id else selectedIds - run.id })
                                 Column(Modifier.weight(1f)) {
-                                    Text(run.sourceLabel, fontWeight = FontWeight.Bold)
-                                    Text(
-                                        "${run.timestampLabel} • $passCount/$totalStages Stages Passed",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (passCount == totalStages) Color(0xFF059669) else Color(0xFFD97706)
-                                    )
-                                }
-                                IconButton(onClick = { onDeleteRuns(setOf(run.id)) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete run", tint = Color(0xFFDC2626))
-                                }
-                                Icon(
-                                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                    contentDescription = if (expanded) "Collapse" else "Expand",
-                                    tint = Color(0xFF475569)
-                                )
-                            }
-
-                            AnimatedVisibility(visible = expanded) {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    run.stages.forEach { st ->
-                                        val bg = if (st.passed) Color(0xFFD1FAE5) else Color(0xFFFEE2E2)
-                                        val fg = if (st.passed) Color(0xFF065F46) else Color(0xFF991B1B)
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .background(c.surfaceElevated, RoundedCornerShape(8.dp))
-                                                .padding(8.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(Modifier.weight(1f)) {
-                                                Text(st.stageName, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                                                Text(st.detail, style = MaterialTheme.typography.labelSmall, color = Color(0xFF475569))
-                                            }
-                                            Box(modifier = Modifier.background(bg, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp)) {
-                                                Text(if (st.passed) "PASS" else "FAIL", color = fg, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                                            }
-                                        }
+                                    Text(run.sourceLabel.ifBlank { "Untitled project" }, color = c.textPrimary, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                                    Spacer(Modifier.height(3.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Box(Modifier.size(7.dp).background(if (allPassed) c.success else Color(0xFFF59E0B), CircleShape))
+                                        Text("${run.timestampLabel}  ·  ${run.clips.size} clips", color = c.textSecondary, style = MaterialTheme.typography.labelSmall)
                                     }
-
-                                    if (run.clips.isNotEmpty()) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Button(
-                                                onClick = { onOpenResults(run) },
-                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Text("View ${run.clips.size} Clip(s)")
+                                }
+                                IconButton(onClick = { pendingDeleteIds = setOf(run.id) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete project", tint = c.textSecondary)
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Surface(shape = RoundedCornerShape(50), color = if (allPassed) c.success.copy(alpha = .13f) else Color(0xFFF59E0B).copy(alpha = .13f)) {
+                                    Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Icon(Icons.Default.CheckCircle, null, tint = if (allPassed) c.success else Color(0xFFD97706), modifier = Modifier.size(14.dp))
+                                        Text(if (allPassed) "Ready" else "$passed/$total checks", color = if (allPassed) c.success else Color(0xFFD97706), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                Text("${run.clips.size} clip${if (run.clips.size == 1) "" else "s"}", color = c.textSecondary, style = MaterialTheme.typography.labelSmall)
+                                Spacer(Modifier.weight(1f))
+                                TextButton(onClick = { expandedIds = if (expanded) expandedIds - run.id else expandedIds + run.id }) {
+                                    Text(if (expanded) "Less" else "Details")
+                                    Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { onOpenResults(run) }, enabled = run.clips.isNotEmpty(),
+                                    modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = Color.White)
+                                ) { Text("View clips", fontWeight = FontWeight.SemiBold) }
+                                OutlinedButton(
+                                    onClick = { run.clips.firstOrNull()?.let { onEditClip(run, it) } }, enabled = run.clips.isNotEmpty(),
+                                    modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, c.border)
+                                ) { Text("Edit latest", fontWeight = FontWeight.SemiBold) }
+                            }
+                            AnimatedVisibility(visible = expanded) {
+                                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    HorizontalDivider(color = c.border)
+                                    Text("Run checks", color = c.textSecondary, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                    run.stages.forEach { st ->
+                                        Row(Modifier.fillMaxWidth().background(c.surfaceElevated, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(st.stageName, color = c.textPrimary, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+                                                if (st.detail.isNotBlank()) Text(st.detail, color = c.textSecondary, style = MaterialTheme.typography.labelSmall, maxLines = 2)
                                             }
-                                            OutlinedButton(
-                                                onClick = { onEditClip(run, run.clips.first()) },
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Text("Edit Clip 1")
-                                            }
+                                            Text(if (st.passed) "PASS" else "CHECK", color = if (st.passed) c.success else c.danger, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
