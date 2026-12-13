@@ -16,7 +16,7 @@ checks = {
     'Instagram brand mark is drawn': 'SharePlatform.INSTAGRAM' in results and 'drawCircle(Color.White' in results,
     'share target fallback remains': 'intent.setPackage(null)' in results,
     'missing rendered file is handled': 'Rendered clip is missing or empty' in results,
-    'gallery save and subtitle export remain': 'onSaveToGallery(active)' in results and 'onExportSrt(active)' in results,
+    'gallery save remains and SRT export is removed': 'onSaveToGallery(active)' in results and 'onExportSrt' not in results and 'Export .SRT' not in results,
     'studio edit remains available': 'onEditInStudio(active)' in results,
 }
 for label, ok in checks.items(): print(('PASS' if ok else 'FAIL') + ': ' + label)

@@ -12,6 +12,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -45,7 +47,6 @@ data class RenderedClipItem(
 fun ResultsScreen(
     clips: List<RenderedClipItem>,
     onSaveToGallery: (RenderedClipItem) -> String,
-    onExportSrt: (RenderedClipItem) -> String,
     onEditInStudio: (RenderedClipItem) -> Unit,
     onOpenHistory: () -> Unit,
     onBackHome: () -> Unit
@@ -290,17 +291,9 @@ fun ResultsScreen(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth().height(50.dp)
             ) {
+                Icon(Icons.Filled.SaveAlt, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
                 Text("Save to Gallery", color = Color.White, fontWeight = FontWeight.Bold)
-            }
-
-            OutlinedButton(
-                onClick = { savedMsg = onExportSrt(active) },
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = c.textPrimary),
-                border = BorderStroke(1.dp, c.border),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Export .SRT Subtitles", fontWeight = FontWeight.SemiBold)
             }
 
             Button(
@@ -312,6 +305,8 @@ fun ResultsScreen(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth().height(50.dp)
             ) {
+                Icon(Icons.Filled.Edit, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
                 Text("Edit Clip in Studio", color = Color.White, fontWeight = FontWeight.Bold)
             }
 

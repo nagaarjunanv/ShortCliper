@@ -288,29 +288,6 @@ class MainActivity : ComponentActivity() {
                                     "Rendered clip is missing or empty. Export it again before saving."
                                 }
                             },
-                            onExportSrt = { item ->
-                                val rel = CueClipper.clipCuesToWindow(cues, item.candidate.editorState.startMs, item.candidate.editorState.endMs)
-                                if (rel.isEmpty()) {
-                                    "No captions to export."
-                                } else {
-                                    fun fmt(us: Long): String {
-                                        val ms = us / 1000L
-                                        val h = ms / 3600000L
-                                        val m = (ms % 3600000L) / 60000L
-                                        val s = (ms % 60000L) / 1000L
-                                        val r = ms % 1000L
-                                        return "%02d:%02d:%02d,%03d".format(h, m, s, r)
-                                    }
-                                    val sb = StringBuilder()
-                                    rel.forEachIndexed { i, c ->
-                                        sb.append("${i + 1}\n${fmt(c.startUs)} --> ${fmt(c.endUs)}\n${c.word}\n\n")
-                                    }
-                                    val outDir = File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS), "DigiClipsPro").apply { mkdirs() }
-                                    val f = File(outDir, "Clip_${item.candidate.index}_${System.currentTimeMillis()}.srt")
-                                    f.writeText(sb.toString())
-                                    "Exported .SRT: ${f.name}"
-                                }
-                            },
                             onEditInStudio = { item ->
                                 editorState = item.candidate.editorState
                                 editorStatus = ""

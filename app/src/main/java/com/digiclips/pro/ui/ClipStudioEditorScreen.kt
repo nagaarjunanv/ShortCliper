@@ -405,8 +405,8 @@ fun ClipStudioEditorScreen(
         }
     }
 
-    val previewW = 132.dp
-    val previewH = 220.dp
+    val previewW = if (state.isVertical916) 132.dp else 220.dp
+    val previewH = if (state.isVertical916) 220.dp else 124.dp
 
     Scaffold(
         modifier = Modifier.fillMaxSize().safeDrawingPadding(),
@@ -608,7 +608,11 @@ fun ClipStudioEditorScreen(
                                             if (view.player !== exoPlayer) view.player = exoPlayer
                                             view.resizeMode = if (isZoom) androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
                                         },
-                                        modifier = Modifier.fillMaxSize()
+                                        modifier = Modifier.fillMaxSize().then(
+                                            if (state.layoutMode == CanvasLayoutMode.FACE_TRACK) Modifier.graphicsLayer {
+                                                translationX = (0.5f - state.faceTrackCenterX.coerceIn(0.15f, 0.85f)) * size.width
+                                            } else Modifier
+                                        )
                                     )
                                 }
                             }
@@ -1339,51 +1343,100 @@ fun ClipStudioEditorScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
                         modifier = Modifier
-                            .width(170.dp)
-                            .height(290.dp)
+                            .width(if (state.isVertical916) 170.dp else 290.dp)
+                            .height(if (state.isVertical916) 290.dp else 164.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(Color.Black)
+                            .background(when (state.layoutMode) {
+                                CanvasLayoutMode.FILL_BG -> Color(state.fillBgColorHex)
+                                CanvasLayoutMode.CINEMA_FIT -> Color.Black
+                                else -> Color.Black
+                            })
                             .border(1.dp, sc.border, RoundedCornerShape(14.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (state.layoutMode == CanvasLayoutMode.GAMING_SPLIT) {
-                            val topWeight = state.gamingTopSplitRatio.coerceIn(0.25f, 0.60f)
-                            Column(
-                                Modifier.fillMaxSize().graphicsLayer {
-                                    scaleX = kfScale
-                                    scaleY = kfScale
-                                    translationX = kfTx
-                                    translationY = kfTy
-                                }
-                            ) {
-                                if (state.gamingHumanOnTop) {
-                                    GamingCropPreviewPlayer(blurBgPlayer, state.gamingHumanRect, Modifier.fillMaxWidth().weight(topWeight))
-                                    GamingCropPreviewPlayer(exoPlayer, state.gamingGameRect, Modifier.fillMaxWidth().weight(1f - topWeight))
-                                } else {
-                                    GamingCropPreviewPlayer(exoPlayer, state.gamingGameRect, Modifier.fillMaxWidth().weight(topWeight))
-                                    GamingCropPreviewPlayer(blurBgPlayer, state.gamingHumanRect, Modifier.fillMaxWidth().weight(1f - topWeight))
+                        val modalVideoModifier = Modifier.fillMaxSize().graphicsLayer {
+                            scaleX = kfScale
+                            scaleY = kfScale
+                            translationX = kfTx
+                            translationY = kfTy
+                        }
+                        when (state.layoutMode) {
+                            CanvasLayoutMode.GAMING_SPLIT -> {
+                                val topWeight = state.gamingTopSplitRatio.coerceIn(0.25f, 0.60f)
+                                Column(modalVideoModifier) {
+                                    if (state.gamingHumanOnTop) {
+                                        GamingCropPreviewPlayer(blurBgPlayer, state.gamingHumanRect, Modifier.fillMaxWidth().weight(topWeight))
+                                        GamingCropPreviewPlayer(exoPlayer, state.gamingGameRect, Modifier.fillMaxWidth().weight(1f - topWeight))
+                                    } else {
+                                        GamingCropPreviewPlayer(exoPlayer, state.gamingGameRect, Modifier.fillMaxWidth().weight(topWeight))
+                                        GamingCropPreviewPlayer(blurBgPlayer, state.gamingHumanRect, Modifier.fillMaxWidth().weight(1f - topWeight))
+                                    }
                                 }
                             }
-                        } else {
-                            AndroidView(
-                                factory = { ctx ->
-                                    PlayerView(ctx).apply {
-                                        useController = false
-                                        player = exoPlayer
-                                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    }
-                                },
-                                update = { if (it.player !== exoPlayer) it.player = exoPlayer },
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        scaleX = kfScale
-                                        scaleY = kfScale
-                                        translationX = kfTx
-                                        translationY = kfTy
-                                    }
-                            )
+                            CanvasLayoutMode.BLUR_BG -> {
+                                AndroidView(
+                                    factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
+                                        player = blurBgPlayer; useController = false
+                                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    } },
+                                    update = { view ->
+                                        if (view.player !== blurBgPlayer) view.player = blurBgPlayer
+                                        view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                            val radius = state.blurRadius.coerceIn(0f, 25f) * 1.7f
+                                            view.videoSurfaceView?.setRenderEffect(if (radius <= 0f) null else RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP))
+                                        }
+                                    }, modifier = modalVideoModifier
+                                )
+                                AndroidView(
+                                    factory = { ctx -> PlayerView(ctx).apply { player = exoPlayer; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT } },
+                                    update = { if (it.player !== exoPlayer) it.player = exoPlayer }, modifier = modalVideoModifier
+                                )
+                            }
+                            CanvasLayoutMode.DUAL_PIP -> {
+                                AndroidView(
+                                    factory = { ctx -> PlayerView(ctx).apply { player = exoPlayer; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM } },
+                                    update = { if (it.player !== exoPlayer) it.player = exoPlayer }, modifier = modalVideoModifier
+                                )
+                                val pipAlignment = when (state.pipCorner) {
+                                    FacecamCorner.TOP_LEFT -> Alignment.TopStart
+                                    FacecamCorner.TOP_RIGHT -> Alignment.TopEnd
+                                    FacecamCorner.BOTTOM_LEFT -> Alignment.BottomStart
+                                    FacecamCorner.BOTTOM_RIGHT -> Alignment.BottomEnd
+                                }
+                                Box(Modifier.align(pipAlignment).padding(8.dp).width((170f * state.pipScale.coerceIn(0.22f, 0.46f)).dp).aspectRatio(0.85f).clip(RoundedCornerShape(8.dp)).border(1.dp, sc.accent, RoundedCornerShape(8.dp))) {
+                                    AndroidView(
+                                        factory = { ctx -> PlayerView(ctx).apply { player = blurBgPlayer; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM } },
+                                        update = { if (it.player !== blurBgPlayer) it.player = blurBgPlayer }, modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                            else -> {
+                                AndroidView(
+                                    factory = { ctx -> PlayerView(ctx).apply {
+                                        useController = false; player = exoPlayer
+                                        resizeMode = if (state.layoutMode == CanvasLayoutMode.FULL_CROP || state.layoutMode == CanvasLayoutMode.FACE_TRACK) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    } },
+                                    update = { view ->
+                                        if (view.player !== exoPlayer) view.player = exoPlayer
+                                        view.resizeMode = if (state.layoutMode == CanvasLayoutMode.FULL_CROP || state.layoutMode == CanvasLayoutMode.FACE_TRACK) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    }, modifier = modalVideoModifier.then(
+                                        if (state.layoutMode == CanvasLayoutMode.FACE_TRACK) Modifier.graphicsLayer {
+                                            translationX = (0.5f - state.faceTrackCenterX.coerceIn(0.15f, 0.85f)) * size.width
+                                        } else Modifier
+                                    )
+                                )
+                            }
                         }
+                        val modalFilterTint = when (state.filterPreset) {
+                            VideoFilterPreset.NORMAL -> Color.Transparent
+                            VideoFilterPreset.VIBRANT_POP -> Color(0x18F59E0B)
+                            VideoFilterPreset.WARM_GOLDEN -> Color(0x28F97316)
+                            VideoFilterPreset.COOL_CYBER -> Color(0x2806B6D4)
+                            VideoFilterPreset.DRAMATIC_BW -> Color(0x55111827)
+                            VideoFilterPreset.CRISP_BRIGHT -> Color(0x1EFFFFFF)
+                        }
+                        if (modalFilterTint != Color.Transparent) Box(Modifier.fillMaxSize().background(modalFilterTint))
                         if (logoBitmap != null) {
                             val isCircle = state.brandLogoShape == BrandLogoShape.CIRCLE
                             val align = when (state.brandLogoCorner) {
@@ -1408,9 +1461,17 @@ fun ClipStudioEditorScreen(
                             Text(
                                 state.hookText,
                                 color = Color(state.hookTextColorHex),
-                                fontSize = 11.sp,
+                                fontFamily = hookFontFamily,
+                                fontSize = (11f * state.hookScale).sp,
                                 fontWeight = FontWeight.Black,
-                                modifier = Modifier.align(Alignment.TopCenter).padding(top = 18.dp, start = 8.dp, end = 8.dp)
+                                modifier = Modifier.align(Alignment.TopCenter)
+                                    .offset(
+                                        x = ((state.hookPosX - 0.5f) * if (state.isVertical916) 170f else 290f).dp,
+                                        y = (state.hookPosY * if (state.isVertical916) 290f else 164f).dp
+                                    )
+                                    .padding(horizontal = 8.dp)
+                                    .then(if (state.showHookBackground) Modifier.background(Color(state.hookBgColorHex), RoundedCornerShape(5.dp)) else Modifier)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
                         if (state.brandText.isNotBlank()) {
@@ -1419,8 +1480,39 @@ fun ClipStudioEditorScreen(
                                 color = Color(state.brandTextColorHex),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)
+                                modifier = Modifier.align(Alignment.TopCenter).padding(top = ((if (state.isVertical916) 290f else 164f) * state.brandTextPosY.coerceIn(0.06f, 0.92f)).dp)
                             )
+                        }
+                        if (state.watermarkText.isNotBlank() && state.watermarkMode == WatermarkMode.CORNER) {
+                            Text(state.watermarkText, color = Color.White, fontSize = 8.sp,
+                                modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp).alpha(state.watermarkOpacity))
+                        }
+                        if (state.watermarkText.isNotBlank() && state.watermarkMode == WatermarkMode.TILED) {
+                            Column(Modifier.fillMaxSize().rotate(-25f).alpha(state.watermarkOpacity),
+                                verticalArrangement = Arrangement.SpaceEvenly, horizontalAlignment = Alignment.CenterHorizontally) {
+                                repeat(4) { Text(state.watermarkText, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold) }
+                            }
+                        }
+                        if (state.badgeEnabled && state.badgeText.isNotBlank()) {
+                            Text(state.badgeText, color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 8.dp)
+                                    .background(Color(state.badgeColorHex), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 2.dp))
+                        }
+                        if (state.captionsEnabled && editableCues.isNotEmpty()) {
+                            val activeIdx = CaptionCueTiming.activeIndex(editableCues, currentPosMs * 1000L)
+                            if (activeIdx >= 0) {
+                                val sliceStart = CaptionCueTiming.visibleStartIndex(editableCues, activeIdx,
+                                    oneByOne = state.captionAnimation == CaptionAnimation.ONE_BY_ONE)
+                                val captionText = (sliceStart..activeIdx).joinToString(" ") { idx ->
+                                    val word = editableCues[idx].word
+                                    if (state.forceUppercase) word.uppercase() else word
+                                }
+                                Text(captionText, color = Color(state.activeWordColorHex), fontFamily = captionFontFamily,
+                                    fontSize = (11f * state.captionScale).sp, fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.align(Alignment.TopCenter).padding(top = ((if (state.isVertical916) 290f else 164f) * state.captionPosY.coerceIn(0.14f, 0.85f)).dp, start = 5.dp, end = 5.dp)
+                                        .then(if (state.showCaptionBackground) Modifier.background(Color(state.captionBgColorHex), RoundedCornerShape(5.dp)) else Modifier)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp))
+                            }
                         }
                     }
                     Text(
