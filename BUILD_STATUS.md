@@ -1,13 +1,21 @@
-# Build status — DigiClips Pro 21.5.6
+# Build status — DigiClips Pro 21.5.7
 
-- Source package: DigiClips Pro 21.5.6 (versionCode 39)
+- Source package: DigiClips Pro 21.5.7 (versionCode 40)
 - Application ID: `com.digiclips.pro`
 - Python `compileall`: passed.
-- Static verification scripts: all passed, including 14/14 preview/results contracts, 23/23 gaming/editor contracts, 15/15 history/results UI contracts, 26/26 source integration contracts, 20/20 workspace UI contracts, 7/7 history integrity contracts, selective VOD and unified pipeline mocked contracts.
-- Kotlin parser diagnostic scan: no syntax/`expecting` diagnostics in the modified Kotlin files; standalone kotlinc output still contains unresolved Android/Compose/project references and is not a successful compile.
-- Android Gradle build/unit tests: blocked. `gradle/wrapper/gradle-wrapper.jar` is missing and Gradle 8.11.1 is not installed.
+- YouTube format-fallback offline regression: 3/3 checks passed.
+- Foundation fusion offline integration: passed, including metadata reuse and cached-source reuse.
+- Source integration contracts: 26/26 passed.
+- Gaming/editor contracts: 23/23 passed.
+- History integrity contracts: 7/7 passed.
+- History/Results UI contracts: 15/15 passed.
+- Workspace UI contracts: 20/20 passed.
+- Preview/Results contracts: 14/14 passed.
+- Selective VOD and unified pipeline mocked checks: passed.
+- ZIP integrity: passed.
+- Android Gradle build/unit tests: not run; `gradle/wrapper/gradle-wrapper.jar` is missing and Gradle 8.11.1 is not installed.
 - Android SDK and `app/libs/sherpa-onnx-2.0.3.aar`: unavailable.
-- No emulator/device; preview, gesture, export, gallery, share, lifecycle, performance and real network integration tests remain unrun.
-- ZIP integrity: to be checked after packaging.
+- No emulator/device; real YouTube network tests, preview parity, export, gallery/share, lifecycle, performance and thermal tests remain unrun.
+- PySceneDetect/TransNetV2 A/B selector: not implemented in this patch. The baseline has neither an Android-ready PySceneDetect backend nor TransNetV2 ONNX runtime/model assets. A nonfunctional selector was intentionally not added.
 
-This is a source candidate, not a production-approved APK release. See `OPTION_FUNCTIONALITY_AUDIT_21.5.6.md` for option-by-option coverage and remaining conditions.
+This is a source candidate, not a production-approved APK release.

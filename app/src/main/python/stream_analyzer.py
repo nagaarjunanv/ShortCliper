@@ -85,6 +85,62 @@ def _normalize_chapters(info: dict, duration_sec: int):
     return sorted(chapters, key=lambda x: x["start_sec"])
 
 
+def _download_with_format_fallback(url, out_path, info, base_opts):
+    """Download a single-file A/V stream using progressively broader selectors.
+
+    Avoids hard-coding MP4-only format filters: some videos expose only WebM or
+    another muxed format, and format IDs can change between metadata probes.
+    A fresh metadata extraction is performed for each retry after a stale-info
+    or unavailable-format failure.
+    """
+    selectors = (
+        "best[height<=720]/best",
+        "best[ext=mp4]/best",
+        "best",
+    )
+    last_error = None
+    current_info = info
+    for attempt, selector in enumerate(selectors):
+        opts = dict(base_opts)
+        opts["format"] = selector
+        opts["overwrites"] = True
+        opts["continuedl"] = False
+        try:
+            # First try the already-probed info object to avoid another request.
+            # On retry, refresh metadata because the previous format list may be stale.
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                if attempt > 0 or current_info is None:
+                    current_info = ydl.extract_info(url, download=False)
+                if hasattr(ydl, "process_ie_result") and current_info is not None:
+                    result = ydl.process_ie_result(current_info, download=True)
+                else:
+                    result = ydl.extract_info(url, download=True)
+            if os.path.isfile(out_path) and os.path.getsize(out_path) > 100000:
+                return result or current_info
+            raise RuntimeError("YouTube returned an empty or incomplete video file")
+        except Exception as exc:
+            last_error = exc
+            # Remove incomplete output and yt-dlp partial files before retrying.
+            for candidate in (out_path, out_path + ".part", out_path + ".ytdl"):
+                try:
+                    if os.path.isfile(candidate):
+                        os.remove(candidate)
+                except OSError:
+                    pass
+            current_info = None
+    message = str(last_error or "Unknown download error")
+    lower = message.lower()
+    if "requested format is not available" in lower or "no video formats found" in lower:
+        reason = "YouTube did not expose a compatible downloadable format for this video."
+    elif any(token in lower for token in ("sign in", "age-restricted", "private video", "members-only")):
+        reason = "This video requires access or sign-in that DigiClips cannot provide automatically."
+    elif any(token in lower for token in ("timed out", "network", "connection", "http error")):
+        reason = "The YouTube connection failed. Check your network and retry."
+    else:
+        reason = "YouTube download failed after trying compatible format fallbacks."
+    raise RuntimeError("%s Details: %s" % (reason, message[:240]))
+
+
 def download_youtube_video(url: str, output_dir: str, target_clip_sec: int = 30, num_clips: int = 2) -> str:
     os.makedirs(output_dir, exist_ok=True)
     out_path = os.path.join(output_dir, "yt_source.mp4")
@@ -95,8 +151,13 @@ def download_youtube_video(url: str, output_dir: str, target_clip_sec: int = 30,
         "no_warnings": True,
         "force_ipv4": True,
         "socket_timeout": 25,
+        "retries": 3,
+        "fragment_retries": 3,
+        "extractor_retries": 2,
         "outtmpl": out_path,
-        "format": "best[ext=mp4][height<=720]/best[ext=mp4]/b",
+        # Do not force ext=mp4 or a fixed height: many YouTube uploads do not
+        # provide that exact muxed format. The fallback helper broadens safely.
+        "format": "best[height<=720]/best",
         "extractor_args": {"youtube": {"player_client": ["android", "ios", "web"]}},
     }
     info = None
@@ -109,7 +170,7 @@ def download_youtube_video(url: str, output_dir: str, target_clip_sec: int = 30,
     except Exception:
         info = None
     # Reuse an existing source only after a fresh metadata probe confirms the
-    # same video ID, duration and upload date. This avoids repeat full downloads.
+    # same video ID, duration and upload date.
     if info is None and os.path.isfile(out_path) and os.path.getsize(out_path) > 100000 and os.path.isfile(manifest_path):
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -127,10 +188,11 @@ def download_youtube_video(url: str, output_dir: str, target_clip_sec: int = 30,
         except Exception:
             info = None
 
-    if info is None:
-        if os.path.exists(out_path):
-            os.remove(out_path)
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+    if info is None and not source_reused:
+        # Metadata probe itself is retried with a broad format-independent query.
+        probe_opts = dict(ydl_opts)
+        probe_opts.pop("format", None)
+        with yt_dlp.YoutubeDL(probe_opts) as ydl:
             info = ydl.extract_info(url, download=False)
     elif os.path.isfile(out_path) and os.path.getsize(out_path) > 100000 and os.path.isfile(manifest_path):
         try:
@@ -144,15 +206,7 @@ def download_youtube_video(url: str, output_dir: str, target_clip_sec: int = 30,
         except Exception:
             source_reused = False
     if not source_reused:
-        if os.path.exists(out_path):
-            os.remove(out_path)
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            # `process_ie_result` downloads using the already extracted info.
-            # Older/fake yt-dlp wrappers may not expose it; retain a safe fallback.
-            if hasattr(ydl, "process_ie_result"):
-                info = ydl.process_ie_result(info, download=True)
-            else:
-                info = ydl.extract_info(url, download=True)
+        info = _download_with_format_fallback(url, out_path, info, ydl_opts)
         try:
             with open(manifest_path, "w", encoding="utf-8") as fh:
                 json.dump({
@@ -160,6 +214,8 @@ def download_youtube_video(url: str, output_dir: str, target_clip_sec: int = 30,
                     "duration": float(info.get("duration") or 0),
                     "upload_date": str(info.get("upload_date") or ""),
                     "title": str(info.get("title") or ""),
+                    "format_id": str(info.get("format_id") or ""),
+                    "ext": str(info.get("ext") or ""),
                 }, fh)
         except Exception:
             pass
