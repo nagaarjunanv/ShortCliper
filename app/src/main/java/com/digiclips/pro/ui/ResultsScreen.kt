@@ -55,6 +55,7 @@ fun ResultsScreen(
     val context = LocalContext.current
     var selectedIdx by remember { mutableIntStateOf(0) }
     var savedMsg by remember { mutableStateOf<String?>(null) }
+    var playbackError by remember { mutableStateOf<String?>(null) }
     var showAiNotes by remember { mutableStateOf(false) }
     LaunchedEffect(clips.size) {
         selectedIdx = selectedIdx.coerceIn(0, (clips.size - 1).coerceAtLeast(0))
@@ -76,6 +77,23 @@ fun ResultsScreen(
                 prepare()
                 playWhenReady = true
             }
+        }
+    }
+    DisposableEffect(exoPlayer) {
+        val player = exoPlayer
+        if (player == null) {
+            onDispose { }
+        } else {
+            val listener = object : Player.Listener {
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    playbackError = error.errorCodeName
+                }
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY) playbackError = null
+                }
+            }
+            player.addListener(listener)
+            onDispose { player.removeListener(listener) }
         }
     }
     DisposableEffect(exoPlayer) {
@@ -191,6 +209,10 @@ fun ResultsScreen(
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
+            }
+
+            if (playbackError != null) {
+                Text("Playback failed: $playbackError. Try re-exporting this clip.", color = c.danger, style = MaterialTheme.typography.labelSmall)
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

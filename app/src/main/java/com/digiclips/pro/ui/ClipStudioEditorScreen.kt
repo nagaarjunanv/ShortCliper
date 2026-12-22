@@ -145,6 +145,7 @@ fun ClipStudioEditorScreen(
     var showExportPreview by remember { mutableStateOf(false) }
     var currentPosMs by remember { mutableLongStateOf(state.startMs) }
     var playerError by remember { mutableStateOf<String?>(null) }
+    var isBuffering by remember { mutableStateOf(false) }
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
@@ -156,6 +157,7 @@ fun ClipStudioEditorScreen(
                 isPlaying = false
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) playerError = null
             }
         }
@@ -841,6 +843,12 @@ fun ClipStudioEditorScreen(
                         state = state.copy(endMs = v)
                     }) { Text("Out]", color = Color(0xFF4ADE80), fontWeight = FontWeight.Bold) }
                 }
+            }
+
+            if (playerError != null) {
+                Text("Preview playback failed: $playerError", color = sc.danger, style = MaterialTheme.typography.labelSmall)
+            } else if (isBuffering) {
+                Text("Buffering preview…", color = sc.textSecondary, style = MaterialTheme.typography.labelSmall)
             }
 
             // Waveform + Word Cues + Motion Keyframe Markers
