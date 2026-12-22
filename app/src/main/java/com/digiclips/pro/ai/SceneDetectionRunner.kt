@@ -20,7 +20,7 @@ import kotlin.math.exp
 
 /** On-device PySceneDetect Content core and TransNetV2 ONNX inference. */
 object SceneDetectionRunner {
-    private const val MODEL_URL = "https://github.com/compilons/videosteno-models/releases/latest/download/transnetv2.onnx"
+    private const val MODEL_URL = "https://github.com/compilons/videosteno-models/releases/download/transnetv2-v1/transnetv2.onnx"
     private const val MODEL_SHA256 = "43d4e5c404c8ae06f8cb5a196c13bebf739381d432ddb6bd2d9d3a488e77b436"
     private const val MODEL_BYTES = 31_254_511L
 
