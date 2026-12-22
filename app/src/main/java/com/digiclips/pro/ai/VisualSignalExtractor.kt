@@ -28,7 +28,10 @@ data class FaceSample(
 data class VisualAnalysisResult(
     val signals: List<HighlightSignal>,
     val faceSamples: List<FaceSample>,
-    val sampledFrameCount: Int
+    val sampledFrameCount: Int,
+    val sceneCutCount: Int = 0,
+    val sceneEngineUsed: String = SceneDetectionEngine.PYSCENEDETECT.name,
+    val sceneEngineMessage: String = ""
 )
 
 /**
@@ -41,7 +44,9 @@ object VisualSignalExtractor {
         context: Context,
         sourceUri: Uri,
         durationMs: Long,
-        maxSamples: Int = 36
+        maxSamples: Int = 36,
+        sceneEngineName: String = SceneDetectionEngine.PYSCENEDETECT.name,
+        onSceneProgress: (Int, Int) -> Unit = { _, _ -> }
     ): VisualAnalysisResult = withContext(Dispatchers.IO) {
         if (durationMs <= 1_000L) return@withContext VisualAnalysisResult(emptyList(), emptyList(), 0)
         val signals = mutableListOf<HighlightSignal>()
@@ -58,7 +63,6 @@ object VisualSignalExtractor {
             retriever.setDataSource(context, sourceUri)
             val count = maxSamples.coerceIn(4, 42)
             val stepMs = (durationMs / count).coerceAtLeast(1_500L)
-            var prevLuma: IntArray? = null
             var t = 500L
             while (t < durationMs && sampledCount < count) {
                 val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -112,7 +116,20 @@ object VisualSignalExtractor {
             runCatching { retriever.release() }
             runCatching { detector.close() }
         }
-        VisualAnalysisResult(signals, facesOut, sampledCount)
+        val selectedEngine = runCatching { SceneDetectionEngine.valueOf(sceneEngineName) }.getOrDefault(SceneDetectionEngine.PYSCENEDETECT)
+        val sceneResult = runCatching {
+            SceneDetectionRunner.detect(context, sourceUri, durationMs, selectedEngine, onSceneProgress)
+        }.getOrElse { error ->
+            if (selectedEngine == SceneDetectionEngine.TRANSNETV2) {
+                SceneDetectionRunner.detect(context, sourceUri, durationMs, SceneDetectionEngine.PYSCENEDETECT, onSceneProgress)
+                    .copy(message = "TransNetV2 failed; PySceneDetect fallback used: ${error.message}")
+            } else throw error
+        }
+        signals += sceneResult.boundariesMs.map { cut ->
+            HighlightSignal((cut - 900L).coerceAtLeast(0L), (cut + 900L).coerceAtMost(durationMs), "scene_cut", 0.62f,
+                if (sceneResult.engineUsed == SceneDetectionEngine.TRANSNETV2) 0.92f else 0.78f)
+        }
+        VisualAnalysisResult(signals, facesOut, sampledCount, sceneResult.boundariesMs.size, sceneResult.engineUsed.name, sceneResult.message)
     }
 
     /** Extracts one JPEG snapshot per candidate window for multimodal models (e.g. Gemma 4 E2B). */
