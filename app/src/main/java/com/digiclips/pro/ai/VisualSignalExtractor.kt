@@ -72,23 +72,6 @@ object VisualSignalExtractor {
                 }
                 if (bmp != null) {
                     sampledCount++
-                    val luma = compute64Luma(bmp)
-                    prevLuma?.let { prev ->
-                        val delta = meanAbsDiff(prev, luma) / 255f
-                        if (delta >= 0.12f) {
-                            // Sharp scene cut / mass action burst gets boosted strength
-                            val cutBoost = if (delta >= 0.24f) 0.15f else 0f
-                            signals += HighlightSignal(
-                                startMs = (t - stepMs / 2L).coerceAtLeast(0L),
-                                endMs = (t + stepMs / 2L).coerceAtMost(durationMs),
-                                kind = "visual_motion",
-                                strength = (delta * 2.5f + cutBoost).coerceIn(0.28f, 1f),
-                                confidence = 0.80f
-                            )
-                        }
-                    }
-                    prevLuma = luma
-
                     val detected = detectFacesSuspend(detector, bmp)
                     val primary = detected.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
                     if (primary != null && bmp.width > 0 && bmp.height > 0) {
