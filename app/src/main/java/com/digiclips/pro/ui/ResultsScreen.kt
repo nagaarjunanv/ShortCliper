@@ -195,7 +195,6 @@ fun ResultsScreen(
                             useController = true
                             player = exoPlayer
                             setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                            keepContentOnPlayerReset = true
                         } },
                         update = { view ->
                             if (view.player !== exoPlayer) view.player = exoPlayer
