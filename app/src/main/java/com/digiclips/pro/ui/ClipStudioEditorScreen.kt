@@ -137,7 +137,7 @@ fun ClipStudioEditorScreen(
                 setMediaItem(MediaItem.fromUri(Uri.parse(state.sourceUriString)))
                 prepare()
                 seekTo(state.startMs)
-                playWhenReady = true
+                playWhenReady = false
             }
         }
     }
@@ -254,7 +254,7 @@ fun ClipStudioEditorScreen(
                         val boxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
                         AndroidView(
-                            factory = { ctx -> PlayerView(ctx).apply { useController = false; player = exoPlayer } },
+                            factory = { ctx -> texturePlayerView(ctx).apply { useController = false; player = exoPlayer } },
                             update = { if (it.player !== exoPlayer) it.player = exoPlayer },
                             modifier = Modifier.fillMaxSize()
                         )
@@ -634,7 +634,7 @@ fun ClipStudioEditorScreen(
                                 else -> {
                                     val isZoom = state.layoutMode == CanvasLayoutMode.FULL_CROP || state.layoutMode == CanvasLayoutMode.FACE_TRACK
                                     AndroidView(
-                                        factory = { ctx -> PlayerView(ctx).apply {
+                                        factory = { ctx -> texturePlayerView(ctx).apply {
                                             player = exoPlayer
                                             useController = false
                                             resizeMode = if (isZoom) androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -1444,13 +1444,13 @@ fun ClipStudioEditorScreen(
                                     }, modifier = modalVideoModifier
                                 )
                                 AndroidView(
-                                    factory = { ctx -> PlayerView(ctx).apply { player = exoPlayer; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT } },
+                                    factory = { ctx -> texturePlayerView(ctx).apply { player = exoPlayer; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT } },
                                     update = { if (it.player !== exoPlayer) it.player = exoPlayer }, modifier = modalVideoModifier
                                 )
                             }
                             CanvasLayoutMode.DUAL_PIP -> {
                                 AndroidView(
-                                    factory = { ctx -> PlayerView(ctx).apply { player = exoPlayer; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM } },
+                                    factory = { ctx -> texturePlayerView(ctx).apply { player = exoPlayer; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM } },
                                     update = { if (it.player !== exoPlayer) it.player = exoPlayer }, modifier = modalVideoModifier
                                 )
                                 val pipAlignment = when (state.pipCorner) {
@@ -1461,14 +1461,14 @@ fun ClipStudioEditorScreen(
                                 }
                                 Box(Modifier.align(pipAlignment).padding(8.dp).width((170f * state.pipScale.coerceIn(0.22f, 0.46f)).dp).aspectRatio(0.85f).clip(RoundedCornerShape(8.dp)).border(1.dp, sc.accent, RoundedCornerShape(8.dp))) {
                                     AndroidView(
-                                        factory = { ctx -> PlayerView(ctx).apply { player = blurBgPlayer; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM } },
+                                        factory = { ctx -> texturePlayerView(ctx).apply { player = blurBgPlayer; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM } },
                                         update = { if (it.player !== blurBgPlayer) it.player = blurBgPlayer }, modifier = Modifier.fillMaxSize()
                                     )
                                 }
                             }
                             else -> {
                                 AndroidView(
-                                    factory = { ctx -> PlayerView(ctx).apply {
+                                    factory = { ctx -> texturePlayerView(ctx).apply {
                                         useController = false; player = exoPlayer
                                         resizeMode = if (state.layoutMode == CanvasLayoutMode.FULL_CROP || state.layoutMode == CanvasLayoutMode.FACE_TRACK) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                                     } },
@@ -1673,3 +1673,10 @@ private fun formatTimelineTime(milliseconds: Long): String {
     val seconds = (milliseconds.coerceAtLeast(0L) / 1000L)
     return "%02d:%02d".format(seconds / 60L, seconds % 60L)
 }
+
+
+private fun texturePlayerView(context: android.content.Context): PlayerView =
+    (LayoutInflater.from(context).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
+        useController = false
+        setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+    }

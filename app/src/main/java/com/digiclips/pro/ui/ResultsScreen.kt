@@ -191,7 +191,7 @@ fun ResultsScreen(
             ) {
                 if (exoPlayer != null) {
                     AndroidView(
-                        factory = { ctx -> PlayerView(ctx).apply {
+                        factory = { ctx -> (android.view.LayoutInflater.from(ctx).inflate(com.digiclips.pro.R.layout.player_view_texture, null, false) as PlayerView).apply {
                             useController = true
                             player = exoPlayer
                             setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)

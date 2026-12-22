@@ -457,7 +457,7 @@ class ClipPipelineService : Service() {
         if (streamRes.isSuccess && energySummary.totalDecodedSec > 0) {
             val cacheNote = if (cachedAudio != null) "; reused cached audio analysis" else "; cached for reuse"
             val sourceNote = if (youtubeSourceReused) "; reused metadata-validated YouTube source" else ""
-            stageLogs += StageStatusLog("1. Import & Audio+Visual Scan", true, "Audio=${energySummary.totalDecodedSec}s + ${visualResult.sampledFrameCount} face frames / ${visualResult.sceneCutCount} scene cuts via ${visualResult.sceneEngineUsed} (${audioStageElapsedMs}ms)$sourceNote$cacheNote")
+            stageLogs += StageStatusLog("1. Import & Audio+Visual Scan", true, "Audio=${energySummary.totalDecodedSec}s + ${visualResult.sampledFrameCount} face frames / ${visualResult.sceneCutCount} scene cuts via ${visualResult.sceneEngineUsed} (${audioStageElapsedMs}ms)$sourceNote$cacheNote${if (visualResult.sceneEngineMessage.isNotBlank()) "; ${visualResult.sceneEngineMessage}" else ""}")
             val timingNote = if (exactTimestamps) "exact token timestamps" else "estimated VAD/subtitle-segment timing"
             stageLogs += StageStatusLog("2. Transcribe Audio", allCues.isNotEmpty(), "ASR=$asrModelName; Words=${allCues.size}; VAD segments=${vadIntervals.size}; Whisper decodes=$whisperDecodeCount; VAD=${vadProcessingMs}ms; Whisper decode=${whisperDecodeMs}ms${if (cachedAudio != null) " (cache hit)" else ""} ($timingNote)")
         } else {
