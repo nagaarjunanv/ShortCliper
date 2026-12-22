@@ -77,6 +77,9 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            // Sherpa-ONNX and ONNX Runtime both bundle this shared native library.
+            // Keep one copy in the APK; the ONNX Runtime C API is backward compatible.
+            pickFirsts += "**/libonnxruntime.so"
         }
         resources {
             excludes += setOf(
