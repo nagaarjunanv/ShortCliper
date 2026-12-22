@@ -446,14 +446,18 @@ class ClipPipelineService : Service() {
 
         // Visual & Face signal scan (scene-motion deltas + ML Kit face/smile presence)
         updateStatus(2, "Scanning visual scene motion & face reactions...")
-        val visualResult = VisualSignalExtractor.analyze(applicationContext, targetUri, durationMs)
+        val visualResult = VisualSignalExtractor.analyze(
+            applicationContext, targetUri, durationMs,
+            sceneEngineName = job.sceneDetectionEngineName,
+            onSceneProgress = { done, total -> updateStatus(2, "Scene detection (${job.sceneDetectionEngineName}): $done / $total frames...") }
+        )
         discoverySignals += visualResult.signals
 
         val audioStageElapsedMs = SystemClock.elapsedRealtime() - audioStageStartedAt
         if (streamRes.isSuccess && energySummary.totalDecodedSec > 0) {
             val cacheNote = if (cachedAudio != null) "; reused cached audio analysis" else "; cached for reuse"
             val sourceNote = if (youtubeSourceReused) "; reused metadata-validated YouTube source" else ""
-            stageLogs += StageStatusLog("1. Import & Audio+Visual Scan", true, "Audio=${energySummary.totalDecodedSec}s + ${visualResult.sampledFrameCount} visual frames / ${visualResult.faceSamples.size} face hits (${audioStageElapsedMs}ms)$sourceNote$cacheNote")
+            stageLogs += StageStatusLog("1. Import & Audio+Visual Scan", true, "Audio=${energySummary.totalDecodedSec}s + ${visualResult.sampledFrameCount} face frames / ${visualResult.sceneCutCount} scene cuts via ${visualResult.sceneEngineUsed} (${audioStageElapsedMs}ms)$sourceNote$cacheNote")
             val timingNote = if (exactTimestamps) "exact token timestamps" else "estimated VAD/subtitle-segment timing"
             stageLogs += StageStatusLog("2. Transcribe Audio", allCues.isNotEmpty(), "ASR=$asrModelName; Words=${allCues.size}; VAD segments=${vadIntervals.size}; Whisper decodes=$whisperDecodeCount; VAD=${vadProcessingMs}ms; Whisper decode=${whisperDecodeMs}ms${if (cachedAudio != null) " (cache hit)" else ""} ($timingNote)")
         } else {
