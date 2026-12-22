@@ -133,7 +133,7 @@ class ClipPipelineService : Service() {
         val stageLogs = mutableListOf<StageStatusLog>()
         val dir = storage.modelsDir
 
-        val resolution = runCatching { ExportResolution.valueOf(job.resolutionName) }.getOrDefault(ExportResolution.HD_720)
+        val resolution = runCatching { ExportResolution.valueOf(job.resolutionName) }.getOrDefault(ExportResolution.FHD_1080)
         val captionLang = runCatching { CaptionLanguage.valueOf(job.captionLanguageName) }.getOrDefault(CaptionLanguage.TANGLISH)
 
         var activeUri: Uri? = job.sourceUriString.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
