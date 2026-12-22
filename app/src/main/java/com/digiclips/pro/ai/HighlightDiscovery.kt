@@ -18,7 +18,7 @@ object HighlightDiscovery {
         Feature(setOf("action_event", "recognized_action"), 0.20f, "Recognized action event"),
         Feature(setOf("vocal_reaction", "scream", "gasp"), 0.14f, "Strong vocal reaction"),
         Feature(setOf("audio_burst"), 0.04f, "Unclassified audio-energy peak"),
-        Feature(setOf("visual_motion"), 0.12f, "Local visual motion"),
+        Feature(setOf("visual_motion"), 0.12f, "Visual local motion"),
         Feature(setOf("face_reaction"), 0.10f, "Face reaction cue"),
         Feature(setOf("expression_change", "smile_change"), 0.07f, "Facial-expression change cue"),
         Feature(setOf("smile_cue"), 0.035f, "Smile cue (not laughter classification)"),
