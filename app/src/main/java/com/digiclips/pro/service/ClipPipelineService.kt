@@ -874,7 +874,8 @@ class ClipPipelineService : Service() {
                 rmsBins = energySummary.binRmsValues,
                 binDurationSec = energySummary.binDurationSec,
                 clipStartMs = prop.startMs,
-                clipEndMs = prop.endMs
+                clipEndMs = prop.endMs,
+                signals = visualResult.signals + yamnetSignals
             )
             val faceCenter = VisualSignalExtractor.estimateFaceCenterX(visualResult.faceSamples, prop.startMs, prop.endMs) ?: 0.5f
             val clipTx = CueClipper.clipCuesToWindow(allCues, prop.startMs, prop.endMs).joinToString(" ") { it.word }

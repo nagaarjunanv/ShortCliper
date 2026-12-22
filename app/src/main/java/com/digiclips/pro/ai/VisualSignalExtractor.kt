@@ -14,6 +14,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.coroutines.resume
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 data class FaceSample(val timeMs: Long, val centerX: Float, val centerY: Float, val smileProbability: Float)
 data class VisualAnalysisResult(
