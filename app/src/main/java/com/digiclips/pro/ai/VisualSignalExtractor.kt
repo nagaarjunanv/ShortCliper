@@ -16,15 +16,7 @@ import java.io.FileOutputStream
 import kotlin.coroutines.resume
 import kotlin.math.abs
 
-data class FaceSample(
-    val timeMs: Long,
-    /** Normalized horizontal center of the primary face in 0..1. */
-    val centerX: Float,
-    /** Normalized vertical center of the primary face in 0..1. */
-    val centerY: Float,
-    val smileProbability: Float
-)
-
+data class FaceSample(val timeMs: Long, val centerX: Float, val centerY: Float, val smileProbability: Float)
 data class VisualAnalysisResult(
     val signals: List<HighlightSignal>,
     val faceSamples: List<FaceSample>,
@@ -34,17 +26,13 @@ data class VisualAnalysisResult(
     val sceneEngineMessage: String = ""
 )
 
-/**
- * On-device visual signal extractor using MediaMetadataRetriever + ML Kit Face Detection.
- * Detects scene cuts/mass action bursts, individual & group laughter/smile reactions,
- * and normalized face coordinates for FACE_TRACK.
- */
+/** Frame sampling for optical flow, sparse face tracking and scene boundaries. */
 object VisualSignalExtractor {
     suspend fun analyze(
         context: Context,
         sourceUri: Uri,
         durationMs: Long,
-        maxSamples: Int = 36,
+        maxSamples: Int = 240,
         sceneEngineName: String = SceneDetectionEngine.PYSCENEDETECT.name,
         onSceneProgress: (Int, Int) -> Unit = { _, _ -> }
     ): VisualAnalysisResult = withContext(Dispatchers.IO) {
@@ -58,48 +46,80 @@ object VisualSignalExtractor {
                 .build()
         )
         val retriever = MediaMetadataRetriever()
+        val motionAnalyzer = OpenCvMotionAnalyzer()
         var sampledCount = 0
+        var previousLuma: IntArray? = null
+        var previousTimeMs = -1L
+        var previousSmile: Float? = null
         try {
             retriever.setDataSource(context, sourceUri)
-            val count = maxSamples.coerceIn(4, 42)
-            val stepMs = (durationMs / count).coerceAtLeast(1_500L)
-            var t = 500L
-            while (t < durationMs && sampledCount < count) {
-                val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    retriever.getScaledFrameAtTime(t * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 180)
-                } else {
-                    retriever.getFrameAtTime(t * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                }
-                if (bmp != null) {
+            val count = maxSamples.coerceIn(4, 360)
+            val stepMs = (durationMs / count).coerceAtLeast(1_000L)
+            val faceStride = (count / 36).coerceAtLeast(1)
+            var timeMs = 0L
+            while (timeMs < durationMs && sampledCount < count) {
+                val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, 320, 180)
+                } else retriever.getFrameAtTime(timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                if (bitmap != null) {
                     sampledCount++
-                    val detected = detectFacesSuspend(detector, bmp)
-                    val primary = detected.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
-                    if (primary != null && bmp.width > 0 && bmp.height > 0) {
-                        val cx = (primary.boundingBox.centerX().toFloat() / bmp.width.toFloat()).coerceIn(0f, 1f)
-                        val cy = (primary.boundingBox.centerY().toFloat() / bmp.height.toFloat()).coerceIn(0f, 1f)
-                        val maxSmile = detected.maxOfOrNull { (it.smilingProbability ?: 0f).coerceIn(0f, 1f) } ?: 0f
-                        val crowdBonus = if (detected.size >= 2) 0.14f else 0f
-                        val laughBonus = if (maxSmile >= 0.55f) 0.22f else 0f
-                        facesOut += FaceSample(t, cx, cy, maxSmile)
-                        val reactionStrength = (0.40f + maxSmile * 0.45f + crowdBonus + laughBonus).coerceIn(0f, 1f)
-                        signals += HighlightSignal(
-                            startMs = (t - stepMs / 2L).coerceAtLeast(0L),
-                            endMs = (t + stepMs / 2L).coerceAtMost(durationMs),
-                            kind = "face_reaction",
-                            strength = reactionStrength,
-                            confidence = if (maxSmile >= 0.55f || detected.size >= 2) 0.90f else 0.80f
+                    val cvSignals = motionAnalyzer.analyze(bitmap, timeMs, durationMs)
+                    if (cvSignals.isNotEmpty()) signals += cvSignals
+                    val luma = compute64Luma(bitmap)
+                    val prior = previousLuma
+                    if (cvSignals.isEmpty() && prior != null && previousTimeMs >= 0L) {
+                        val delta = meanAbsDiff(prior, luma)
+                        if (delta >= 7.5f && delta < 38f) signals += HighlightSignal(
+                            previousTimeMs, timeMs.coerceAtMost(durationMs), "visual_motion",
+                            ((delta - 7.5f) / 42f).coerceIn(0f, 1f), 0.42f
                         )
                     }
-                    bmp.recycle()
+                    previousLuma = luma
+                    previousTimeMs = timeMs
+
+                    if (sampledCount == 1 || sampledCount % faceStride == 0 || sampledCount == count) {
+                        val faces = detectFacesSuspend(detector, bitmap)
+                        val primary = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+                        if (primary != null && bitmap.width > 0 && bitmap.height > 0) {
+                            val centerX = (primary.boundingBox.centerX().toFloat() / bitmap.width).coerceIn(0f, 1f)
+                            val centerY = (primary.boundingBox.centerY().toFloat() / bitmap.height).coerceIn(0f, 1f)
+                            val smile = faces.maxOfOrNull { (it.smilingProbability ?: 0f).coerceIn(0f, 1f) } ?: 0f
+                            val area = (primary.boundingBox.width().toFloat() * primary.boundingBox.height() /
+                                (bitmap.width.toFloat() * bitmap.height.toFloat())).coerceIn(0f, 1f)
+                            facesOut += FaceSample(timeMs, centerX, centerY, smile)
+                            val span = (stepMs * faceStride / 2L).coerceAtLeast(700L)
+                            signals += HighlightSignal(
+                                (timeMs - span).coerceAtLeast(0L), (timeMs + span).coerceAtMost(durationMs),
+                                "face_presence", (0.25f + area * 2f + if (faces.size >= 2) 0.12f else 0f).coerceIn(0f, 1f), 0.70f
+                            )
+                            if (smile >= 0.60f) signals += HighlightSignal(
+                                (timeMs - span).coerceAtLeast(0L), (timeMs + span).coerceAtMost(durationMs),
+                                "smile_cue", smile, 0.55f
+                            )
+                            val oldSmile = previousSmile
+                            if (oldSmile != null && smile >= 0.45f && abs(smile - oldSmile) >= 0.25f) {
+                                signals += HighlightSignal(
+                                    (timeMs - span).coerceAtLeast(0L), (timeMs + span).coerceAtMost(durationMs),
+                                    "smile_change", abs(smile - oldSmile).coerceIn(0f, 1f), 0.48f
+                                )
+                            }
+                            previousSmile = smile
+                        }
+                    }
+                    bitmap.recycle()
                 }
-                t += stepMs
+                timeMs += stepMs
             }
         } catch (_: Throwable) {
+            // Optional visual analysis must not abort the complete long-to-short job.
         } finally {
+            motionAnalyzer.close()
             runCatching { retriever.release() }
             runCatching { detector.close() }
         }
-        val selectedEngine = runCatching { SceneDetectionEngine.valueOf(sceneEngineName) }.getOrDefault(SceneDetectionEngine.PYSCENEDETECT)
+
+        val selectedEngine = runCatching { SceneDetectionEngine.valueOf(sceneEngineName) }
+            .getOrDefault(SceneDetectionEngine.PYSCENEDETECT)
         val sceneResult = runCatching {
             SceneDetectionRunner.detect(context, sourceUri, durationMs, selectedEngine, onSceneProgress)
         }.getOrElse { error ->
@@ -109,18 +129,15 @@ object VisualSignalExtractor {
             } else throw error
         }
         signals += sceneResult.boundariesMs.map { cut ->
-            HighlightSignal((cut - 900L).coerceAtLeast(0L), (cut + 900L).coerceAtMost(durationMs), "scene_cut", 0.62f,
-                if (sceneResult.engineUsed == SceneDetectionEngine.TRANSNETV2) 0.92f else 0.78f)
+            HighlightSignal((cut - 900L).coerceAtLeast(0L), (cut + 900L).coerceAtMost(durationMs),
+                "scene_cut", 0.62f, if (sceneResult.engineUsed == SceneDetectionEngine.TRANSNETV2) 0.92f else 0.78f)
         }
-        VisualAnalysisResult(signals, facesOut, sampledCount, sceneResult.boundariesMs.size, sceneResult.engineUsed.name, sceneResult.message)
+        VisualAnalysisResult(signals, facesOut, sampledCount, sceneResult.boundariesMs.size,
+            sceneResult.engineUsed.name, sceneResult.message)
     }
 
-    /** Extracts one JPEG snapshot per candidate window for multimodal models (e.g. Gemma 4 E2B). */
     suspend fun extractCandidateKeyframes(
-        context: Context,
-        sourceUri: Uri,
-        windows: Map<String, Pair<Long, Long>>,
-        cacheDir: File
+        context: Context, sourceUri: Uri, windows: Map<String, Pair<Long, Long>>, cacheDir: File
     ): Map<String, String> = withContext(Dispatchers.IO) {
         if (windows.isEmpty()) return@withContext emptyMap()
         val out = mutableMapOf<String, String>()
@@ -129,26 +146,21 @@ object VisualSignalExtractor {
             retriever.setDataSource(context, sourceUri)
             windows.forEach { (id, range) ->
                 val midMs = (range.first + range.second) / 2L
-                val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    retriever.getScaledFrameAtTime(midMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 512, 512)
-                } else {
-                    retriever.getFrameAtTime(midMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                }
-                if (bmp != null) {
-                    val f = File(cacheDir, "cand_frame_$id.jpg")
-                    FileOutputStream(f).use { fos -> bmp.compress(Bitmap.CompressFormat.JPEG, 82, fos) }
-                    bmp.recycle()
-                    out[id] = f.absolutePath
+                val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(midMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, 512, 512)
+                } else retriever.getFrameAtTime(midMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                if (bitmap != null) {
+                    val file = File(cacheDir, "cand_frame_$id.jpg")
+                    FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+                    bitmap.recycle()
+                    out[id] = file.absolutePath
                 }
             }
         } catch (_: Throwable) {
-        } finally {
-            runCatching { retriever.release() }
-        }
+        } finally { runCatching { retriever.release() } }
         out
     }
 
-    /** Estimates the median horizontal face center inside [startMs..endMs] for FACE_TRACK. */
     fun estimateFaceCenterX(samples: List<FaceSample>, startMs: Long, endMs: Long): Float? {
         val inRange = samples.filter { it.timeMs in startMs..endMs }
         if (inRange.isEmpty()) return null
@@ -157,28 +169,21 @@ object VisualSignalExtractor {
     }
 
     private suspend fun detectFacesSuspend(
-        detector: com.google.mlkit.vision.face.FaceDetector,
-        bitmap: Bitmap
+        detector: com.google.mlkit.vision.face.FaceDetector, bitmap: Bitmap
     ): List<com.google.mlkit.vision.face.Face> = suspendCancellableCoroutine { cont ->
         detector.process(InputImage.fromBitmap(bitmap, 0))
-            .addOnSuccessListener { faces -> if (cont.isActive) cont.resume(faces) }
+            .addOnSuccessListener { if (cont.isActive) cont.resume(it) }
             .addOnFailureListener { if (cont.isActive) cont.resume(emptyList()) }
     }
 
-    private fun compute64Luma(bmp: Bitmap): IntArray {
-        val w = bmp.width.coerceAtLeast(1)
-        val h = bmp.height.coerceAtLeast(1)
+    private fun compute64Luma(bitmap: Bitmap): IntArray {
+        val w = bitmap.width.coerceAtLeast(1); val h = bitmap.height.coerceAtLeast(1)
         val grid = IntArray(64)
-        for (gy in 0 until 8) {
-            val py = ((gy + 0.5f) * h / 8f).toInt().coerceIn(0, h - 1)
-            for (gx in 0 until 8) {
-                val px = ((gx + 0.5f) * w / 8f).toInt().coerceIn(0, w - 1)
-                val c = bmp.getPixel(px, py)
-                val r = (c shr 16) and 0xFF
-                val g = (c shr 8) and 0xFF
-                val b = c and 0xFF
-                grid[gy * 8 + gx] = (r * 30 + g * 59 + b * 11) / 100
-            }
+        for (gy in 0 until 8) for (gx in 0 until 8) {
+            val x = ((gx + 0.5f) * w / 8f).toInt().coerceIn(0, w - 1)
+            val y = ((gy + 0.5f) * h / 8f).toInt().coerceIn(0, h - 1)
+            val color = bitmap.getPixel(x, y)
+            grid[gy * 8 + gx] = (((color shr 16) and 255) * 30 + ((color shr 8) and 255) * 59 + (color and 255) * 11) / 100
         }
         return grid
     }
@@ -187,6 +192,6 @@ object VisualSignalExtractor {
         if (a.size != b.size || a.isEmpty()) return 0f
         var sum = 0L
         for (i in a.indices) sum += abs(a[i] - b[i])
-        return sum.toFloat() / a.size.toFloat()
+        return sum.toFloat() / a.size
     }
 }

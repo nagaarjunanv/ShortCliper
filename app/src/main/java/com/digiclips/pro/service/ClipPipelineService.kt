@@ -444,8 +444,8 @@ class ClipPipelineService : Service() {
             }
         }
 
-        // Visual & Face signal scan (scene-motion deltas + ML Kit face/smile presence)
-        updateStatus(2, "Scanning visual scene motion & face reactions...")
+        // Visual scan: OpenCV optical flow + sparse ML Kit face tracking + scene boundaries
+        updateStatus(2, "Scanning OpenCV optical flow, face tracking & scene boundaries...")
         val visualResult = VisualSignalExtractor.analyze(
             applicationContext, targetUri, durationMs,
             sceneEngineName = job.sceneDetectionEngineName,
@@ -1042,7 +1042,31 @@ class ClipPipelineService : Service() {
                     "Downloaded ${sources.size} selected clip window(s); full VOD download was not required for this path.")
             }
             if (sources.isEmpty()) throw IllegalStateException("APK engine returned no usable clip windows.")
-            renderRecoveredSources(job, jobStore, metadata.optString("title", "YouTube Video"), sources, stageLogs)
+
+            // Visual validation of transcript-selected VOD windows. Optical flow is a
+            // secondary cue only; it cannot manufacture semantic action or replace context.
+            updateStatus(2, "OpenCV: validating visual activity in selected clip windows...")
+            var openCvValidatedWindows = 0
+            val visuallyRefined = sources.map { source ->
+                val motionScan = OpenCvVideoMotionScanner.scan(source.file, source.startMs, source.endMs)
+                if (motionScan.engineAvailable) openCvValidatedWindows++
+                val localMotion = motionScan.signals.asSequence()
+                    .filter { it.kind == "visual_motion" }
+                    .maxOfOrNull { it.strength * it.confidence } ?: 0f
+                if (localMotion >= 0.12f) {
+                    val adjusted = ((source.score * 0.88f) + (localMotion * 100f * 0.12f)).toInt().coerceIn(0, 100)
+                    source.copy(
+                        score = adjusted,
+                        reason = (source.reason + "; OpenCV local-motion support ${(localMotion * 100).toInt()}/100 (secondary visual cue)").take(360)
+                    )
+                } else source
+            }.sortedByDescending { it.score }
+            stageLogs += StageStatusLog(
+                "3. OpenCV visual validation",
+                openCvValidatedWindows > 0,
+                "OpenCV available for $openCvValidatedWindows/${visuallyRefined.size} selected VOD window(s). Local optical-flow activity can adjust score by at most 12%; no semantic action is inferred."
+            )
+            renderRecoveredSources(job, jobStore, metadata.optString("title", "YouTube Video"), visuallyRefined, stageLogs)
         } catch (cancelled: CancellationException) {
             jobStore.updateStatus(JobStatus.CANCELLED, _state.value.stage)
             throw cancelled
