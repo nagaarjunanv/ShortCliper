@@ -93,7 +93,7 @@ object SceneDetectionRunner {
                 try {
                     val result = session.run(mapOf("frames" to tensor))
                     try {
-                        val outputValue = result.get("single_frame_predictions").orElse(null) ?: result[0]
+                        val outputValue = result.get("single_frame_predictions").orElseThrow { IllegalStateException("TransNetV2 output tensor missing") }
                         val values = flatten((outputValue as OnnxTensor).value)
                         for (i in values.indices) {
                             val probability = 1.0 / (1.0 + exp(-values[i].toDouble()))
