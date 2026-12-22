@@ -8,5 +8,6 @@ enum class SceneDetectionEngine(val label: String) {
 data class SceneDetectionResult(
     val engineUsed: SceneDetectionEngine,
     val boundariesMs: List<Long>,
-    val message: String = ""
+    val message: String = "",
+    val motionSignals: List<HighlightSignal> = emptyList()
 )

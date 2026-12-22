@@ -18,7 +18,7 @@ import java.security.MessageDigest
 import kotlin.math.abs
 import kotlin.math.exp
 
-/** On-device PySceneDetect Content core and TransNetV2 ONNX inference. */
+/** On-device scene detection plus OpenCV optical-flow signals sampled on the same frame pass. */
 object SceneDetectionRunner {
     private const val MODEL_URL = "https://github.com/compilons/videosteno-models/releases/download/transnetv2-v1/transnetv2.onnx"
     private const val MODEL_SHA256 = "43d4e5c404c8ae06f8cb5a196c13bebf739381d432ddb6bd2d9d3a488e77b436"
@@ -33,6 +33,8 @@ object SceneDetectionRunner {
     private suspend fun detectContent(context: Context, uri: Uri, durationMs: Long, progress: (Int, Int) -> Unit): SceneDetectionResult {
         val retriever = MediaMetadataRetriever()
         val cuts = mutableListOf<Long>()
+        val motionSignals = mutableListOf<HighlightSignal>()
+        val motionAnalyzer = OpenCvMotionAnalyzer()
         try {
             retriever.setDataSource(context, uri)
             val total = (durationMs / 500L).toInt().coerceAtMost(3600).coerceAtLeast(1)
@@ -43,6 +45,7 @@ object SceneDetectionRunner {
                 val timeMs = (index * stepMs).coerceAtMost((durationMs - 1L).coerceAtLeast(0L))
                 val bitmap = frame(retriever, timeMs, 96, 54)
                 if (bitmap != null) {
+                    motionSignals += motionAnalyzer.analyze(bitmap, timeMs, durationMs)
                     val current = hsvGrid(bitmap)
                     previous?.let { before ->
                         if (contentScore(before, current) >= 27f && timeMs - lastCut >= 600L) {
@@ -57,8 +60,8 @@ object SceneDetectionRunner {
                 if (index % 80 == 0) kotlinx.coroutines.yield()
             }
             progress(total, total)
-        } finally { runCatching { retriever.release() } }
-        return SceneDetectionResult(SceneDetectionEngine.PYSCENEDETECT, cuts.distinct().sorted())
+        } finally { runCatching { retriever.release() }; motionAnalyzer.close() }
+        return SceneDetectionResult(SceneDetectionEngine.PYSCENEDETECT, cuts.distinct().sorted(), motionSignals = motionSignals)
     }
 
     private suspend fun detectTransNet(context: Context, uri: Uri, durationMs: Long, progress: (Int, Int) -> Unit): SceneDetectionResult {
@@ -68,6 +71,9 @@ object SceneDetectionRunner {
         val session = env.createSession(model.absolutePath, options)
         val retriever = MediaMetadataRetriever()
         val cuts = mutableListOf<Long>()
+        val motionSignals = mutableListOf<HighlightSignal>()
+        val motionAnalyzer = OpenCvMotionAnalyzer()
+        var lastMotionFrameIndex = -1
         val frameCount = (durationMs / 40L).toInt().coerceAtLeast(1)
         var windowStart = 0
         try {
@@ -80,6 +86,10 @@ object SceneDetectionRunner {
                     val bitmap = frame(retriever, frameIndex * 40L, 48, 27)
                     val use = bitmap ?: lastBitmap
                     if (use != null) {
+                        if (bitmap != null && frameIndex % 12 == 0 && frameIndex > lastMotionFrameIndex) {
+                            motionSignals += motionAnalyzer.analyze(bitmap, frameIndex * 40L, durationMs)
+                            lastMotionFrameIndex = frameIndex
+                        }
                         appendRgb(use, input)
                         if (bitmap != null) {
                             lastBitmap?.recycle()
@@ -109,10 +119,11 @@ object SceneDetectionRunner {
             }
         } finally {
             runCatching { retriever.release() }
+            motionAnalyzer.close()
             runCatching { session.close() }
             runCatching { options.close() }
         }
-        return SceneDetectionResult(SceneDetectionEngine.TRANSNETV2, cuts.distinct().sorted())
+        return SceneDetectionResult(SceneDetectionEngine.TRANSNETV2, cuts.distinct().sorted(), motionSignals = motionSignals)
     }
 
     private fun ensureModel(context: Context, progress: (Int, Int) -> Unit): File {
@@ -124,7 +135,7 @@ object SceneDetectionRunner {
         val connection = URL(MODEL_URL).openConnection() as HttpURLConnection
         connection.connectTimeout = 30_000
         connection.readTimeout = 60_000
-        connection.setRequestProperty("User-Agent", "DigiClipsPro/21.5.9")
+        connection.setRequestProperty("User-Agent", "DigiClipsPro/21.6.0")
         try {
             connection.connect()
             if (connection.responseCode !in 200..299) error("TransNetV2 model download HTTP ${connection.responseCode}")

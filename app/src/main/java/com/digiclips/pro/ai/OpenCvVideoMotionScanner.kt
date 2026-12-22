@@ -15,7 +15,7 @@ data class OpenCvMotionScanResult(
 
 /** Motion-only visual validation for selected VOD windows; does not rerun scene detection. */
 object OpenCvVideoMotionScanner {
-    suspend fun scan(file: File, startMs: Long, endMs: Long, sampleCount: Int = 16): OpenCvMotionScanResult =
+    suspend fun scan(file: File, startMs: Long, endMs: Long, sampleCount: Int = 60): OpenCvMotionScanResult =
         withContext(Dispatchers.IO) {
             if (!file.isFile || endMs <= startMs) return@withContext OpenCvMotionScanResult(false, 0, emptyList())
             val retriever = MediaMetadataRetriever()
@@ -26,7 +26,7 @@ object OpenCvVideoMotionScanner {
             try {
                 if (!available) return@withContext OpenCvMotionScanResult(false, 0, emptyList())
                 retriever.setDataSource(file.absolutePath)
-                val count = sampleCount.coerceIn(4, 24)
+                val count = sampleCount.coerceIn(4, 80)
                 val span = endMs - startMs
                 for (i in 0 until count) {
                     val at = (startMs + (span * i / (count - 1).coerceAtLeast(1)))

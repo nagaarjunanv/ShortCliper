@@ -329,6 +329,11 @@ class ClipPipelineService : Service() {
         )
         val audioCache = AudioAnalysisCache(File(filesDir, "analysis_cache/audio"))
         val cachedAudio = audioCache.load(cacheKey)
+        updateStatus(2, "Preparing on-device YAMNet laughter, applause & reaction detection...")
+        val yamnetLoad = if (durationMs >= 10_000L) YamnetAudioEventDetector.load(applicationContext)
+            else YamnetModelLoadResult(null, "Skipped for sources shorter than 10 seconds.")
+        val yamnetDetector = yamnetLoad.detector
+        var yamnetChunkCount = 0
         val streamRes: Result<Unit> = if (cachedAudio != null) {
             energySummary = cachedAudio.energy
             allCues = cachedAudio.cues
@@ -337,6 +342,21 @@ class ClipPipelineService : Service() {
             whisperDecodeCount = cachedAudio.whisperDecodeCount
             vadProcessingMs = cachedAudio.vadProcessingMs
             whisperDecodeMs = cachedAudio.whisperDecodeMs
+            if (yamnetDetector != null) withContext(Dispatchers.IO) {
+                runCatching {
+                    AudioDecoder.stream16kMonoChunks(
+                        context = applicationContext,
+                        uri = targetUri,
+                        startMs = 0L,
+                        endMs = Long.MAX_VALUE,
+                        chunkDurationSec = 60,
+                        shouldCancel = { cancelRequested }
+                    ) { chunkStartSample, pcmChunk ->
+                        yamnetChunkCount++
+                        yamnetDetector.acceptChunk(chunkStartSample, pcmChunk)
+                    }
+                }
+            }
             Result.success(Unit)
         } else withContext(Dispatchers.IO) {
             runCatching {
@@ -351,6 +371,10 @@ class ClipPipelineService : Service() {
                         shouldCancel = { cancelRequested }
                     ) { chunkStartSample, pcmChunk ->
                         session?.acceptChunk(chunkStartSample, pcmChunk)
+                        if (yamnetDetector != null) {
+                            yamnetChunkCount++
+                            yamnetDetector.acceptChunk(chunkStartSample, pcmChunk)
+                        }
                     }
                     if (session != null) {
                         val out = session.finish()
@@ -366,6 +390,19 @@ class ClipPipelineService : Service() {
                 }
             }
         }
+        val yamnetReady = yamnetDetector != null && yamnetChunkCount > 0
+        val yamnetSignals = if (yamnetReady) yamnetDetector?.finish().orEmpty() else emptyList()
+        discoverySignals += yamnetSignals
+        val eventCounts = yamnetSignals.groupingBy { it.kind }.eachCount()
+        stageLogs += StageStatusLog(
+            "Audio event detection",
+            yamnetReady,
+            if (yamnetReady) {
+                "YAMNet 521-class scan complete: ${eventCounts["laughter"] ?: 0} laughter, ${eventCounts["applause"] ?: 0} applause, ${eventCounts["cheering"] ?: 0} cheering and ${eventCounts["vocal_reaction"] ?: 0} vocal-reaction windows. ${yamnetLoad.message}"
+            } else if (yamnetDetector != null) "No audio samples reached YAMNet; no event signals were emitted."
+            else yamnetLoad.message
+        )
+        yamnetDetector?.close()
         if (cachedAudio == null && streamRes.isSuccess && energySummary.totalDecodedSec > 0) {
             audioCache.save(
                 cacheKey,
@@ -1043,11 +1080,55 @@ class ClipPipelineService : Service() {
             }
             if (sources.isEmpty()) throw IllegalStateException("APK engine returned no usable clip windows.")
 
+            // YAMNet adds independent audio-event evidence to the transcript-selected windows.
+            updateStatus(2, "YAMNet: checking selected windows for laughter, applause and reactions...")
+            val yamnetLoad = YamnetAudioEventDetector.load(applicationContext)
+            val yamnet = yamnetLoad.detector
+            var yamnetValidatedWindows = 0
+            val audioRefined = if (yamnet != null) sources.map { source ->
+                yamnet.reset()
+                val eventResult = runCatching {
+                    val decoded = withContext(Dispatchers.IO) {
+                        AudioDecoder.stream16kMonoChunks(
+                            context = applicationContext,
+                            uri = Uri.fromFile(source.file),
+                            startMs = source.startMs,
+                            endMs = source.endMs,
+                            chunkDurationSec = 20,
+                            shouldCancel = { cancelRequested }
+                        ) { sampleStart, pcm -> yamnet.acceptChunk(sampleStart, pcm) }
+                    }
+                    decoded.totalDecodedSec to yamnet.finish()
+                }
+                val eventSignals = eventResult.getOrNull()?.second.orEmpty()
+                if ((eventResult.getOrNull()?.first ?: 0) > 0) yamnetValidatedWindows++
+                val eventPeak = eventSignals.maxOfOrNull { signal ->
+                    val categoryWeight = when (signal.kind) {
+                        "laughter" -> 1.0f
+                        "applause", "cheering" -> 0.78f
+                        "vocal_reaction" -> 0.72f
+                        else -> 0f
+                    }
+                    signal.strength * signal.confidence * categoryWeight
+                } ?: 0f
+                if (eventPeak >= 0.10f) source.copy(
+                    score = ((source.score * 0.82f) + (eventPeak * 100f * 0.18f)).toInt().coerceIn(0, 100),
+                    reason = (source.reason + "; YAMNet audio-event support ${(eventPeak * 100).toInt()}/100").take(360)
+                ) else source
+            } else sources
+            yamnet?.close()
+            stageLogs += StageStatusLog(
+                "3. YAMNet audio-event validation",
+                yamnetValidatedWindows > 0,
+                if (yamnet != null) "Classified audio in $yamnetValidatedWindows selected VOD window(s); model is on-device after first verified download."
+                else yamnetLoad.message
+            )
+
             // Visual validation of transcript-selected VOD windows. Optical flow is a
             // secondary cue only; it cannot manufacture semantic action or replace context.
             updateStatus(2, "OpenCV: validating visual activity in selected clip windows...")
             var openCvValidatedWindows = 0
-            val visuallyRefined = sources.map { source ->
+            val visuallyRefined = audioRefined.map { source ->
                 val motionScan = OpenCvVideoMotionScanner.scan(source.file, source.startMs, source.endMs)
                 if (motionScan.engineAvailable) openCvValidatedWindows++
                 val localMotion = motionScan.signals.asSequence()

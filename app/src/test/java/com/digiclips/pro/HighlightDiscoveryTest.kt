@@ -65,6 +65,18 @@ class HighlightDiscoveryTest {
         assertTrue(result.none { it.evidence.any { e -> e.contains("laughter", ignoreCase = true) } })
     }
 
+    @Test fun highPriorityLaughterSurvivesLongVideoSeedLimit() {
+        val lowPriorityFaces = (0 until 240).map { i ->
+            val start = i * 3_000L
+            HighlightSignal(start, start + 500L, "face_presence", 1f, 1f)
+        }
+        val signals = lowPriorityFaces + HighlightSignal(800_000L, 801_000L, "laughter", 0.96f, 0.96f)
+        val result = HighlightDiscovery.discover(
+            1_000_000L, 20_000L, FloatArray(1_000) { 0.05f }, 1, emptyList(), signals, 10
+        )
+        assertTrue(result.any { it.evidence.contains("Laughter event detected") })
+    }
+
     @Test fun emptySignalsStillReturnSafeFallbackWindow() {
         val result = HighlightDiscovery.discover(40_000, 30_000, floatArrayOf(), 5, emptyList())
         assertEquals(1, result.size)

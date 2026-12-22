@@ -40,12 +40,28 @@ object HighlightDiscovery {
         val clipMs = targetDurationMs.coerceAtLeast(1_000L).coerceAtMost(durationMs)
         val half = clipMs / 2L
         val seeds = mutableListOf<Long>()
+        val seedPriority = mutableMapOf<Long, Float>()
+        fun addSeed(valueMs: Long, priority: Float) {
+            val at = valueMs.coerceIn(0L, durationMs - 1L)
+            seeds += at
+            seedPriority[at] = max(seedPriority[at] ?: 0f, priority.coerceIn(0f, 1f))
+        }
         externalSignals.forEach { signal ->
             if (signal.endMs > signal.startMs && signal.startMs < durationMs) {
-                seeds += ((signal.startMs + signal.endMs) / 2L).coerceIn(0L, durationMs - 1L)
+                val rawPriority = (signal.strength * signal.confidence).coerceIn(0f, 1f)
+                val priority = when (signal.kind) {
+                    "scene_cut", "camera_motion" -> 0.18f
+                    "face_presence" -> rawPriority * 0.10f
+                    "smile_cue" -> rawPriority * 0.30f
+                    "smile_change", "expression_change" -> rawPriority * 0.45f
+                    "visual_motion" -> rawPriority * 0.75f
+                    "face_reaction" -> rawPriority * 0.70f
+                    else -> rawPriority
+                }
+                addSeed((signal.startMs + signal.endMs) / 2L, priority)
                 if (signal.kind == "scene_cut") {
-                    seeds += (signal.startMs - clipMs / 4L).coerceIn(0L, durationMs - 1L)
-                    seeds += (signal.endMs + clipMs / 4L).coerceIn(0L, durationMs - 1L)
+                    addSeed(signal.startMs - clipMs / 4L, 0.16f)
+                    addSeed(signal.endMs + clipMs / 4L, 0.16f)
                 }
             }
         }
@@ -61,7 +77,7 @@ object HighlightDiscovery {
             }.sortedByDescending { normalized[it] }.take(24)
             peaks.forEach { i ->
                 val center = (i * binDurationSec * 1000L + binDurationSec * 500L).coerceIn(0L, durationMs - 1L)
-                seeds += center
+                addSeed(center, (normalized[i] * 0.45f).coerceIn(0f, 0.45f))
                 if (rmsBins[i] >= meanRms * 1.60f) audioBursts += HighlightSignal(
                     (center - 1_500L).coerceAtLeast(0L), (center + 1_500L).coerceAtMost(durationMs),
                     "audio_burst", (rmsBins[i] / (meanRms * 2.5f)).coerceIn(0.25f, 1f), 0.45f
@@ -71,14 +87,19 @@ object HighlightDiscovery {
 
         vadIntervals.asSequence().filter { it.endMs > it.startMs }
             .sortedByDescending { it.endMs - it.startMs }.take(40)
-            .forEach { seeds += ((it.startMs + it.endMs) / 2L).coerceIn(0L, durationMs - 1L) }
-        if (seeds.isEmpty()) seeds += durationMs / 2L
+            .forEach { interval ->
+                val durationWeight = ((interval.endMs - interval.startMs).toFloat() / 20_000f).coerceIn(0.12f, 0.35f)
+                addSeed((interval.startMs + interval.endMs) / 2L, durationWeight)
+            }
+        if (seeds.isEmpty()) addSeed(durationMs / 2L, 0.10f)
 
         val allSignals = externalSignals + audioBursts
         val availableFeatures = features.filter { f -> allSignals.any { it.kind.lowercase() in f.kinds } }
         val unique = seeds.distinct().sorted()
+        // Preserve the strongest semantic/audio seeds first. Even temporal spacing used to
+        // discard short laughter/action peaks in long recordings with thousands of signals.
         val capped = if (unique.size <= 180) unique else
-            (0 until 180).map { unique[(it.toLong() * (unique.size - 1) / 179L).toInt()] }.distinct()
+            unique.sortedByDescending { seedPriority[it] ?: 0f }.take(180).sorted()
 
         val candidates = capped.map { center ->
             val start = (center - half).coerceAtLeast(0L)

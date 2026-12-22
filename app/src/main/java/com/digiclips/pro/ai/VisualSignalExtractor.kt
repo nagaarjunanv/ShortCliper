@@ -14,7 +14,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.coroutines.resume
-import kotlin.math.abs
 
 data class FaceSample(val timeMs: Long, val centerX: Float, val centerY: Float, val smileProbability: Float)
 data class VisualAnalysisResult(
@@ -26,7 +25,7 @@ data class VisualAnalysisResult(
     val sceneEngineMessage: String = ""
 )
 
-/** Frame sampling for optical flow, sparse face tracking and scene boundaries. */
+/** Sparse face tracking. Dense optical-flow and scene-boundary sampling are handled by SceneDetectionRunner. */
 object VisualSignalExtractor {
     suspend fun analyze(
         context: Context,
@@ -46,16 +45,13 @@ object VisualSignalExtractor {
                 .build()
         )
         val retriever = MediaMetadataRetriever()
-        val motionAnalyzer = OpenCvMotionAnalyzer()
         var sampledCount = 0
-        var previousLuma: IntArray? = null
-        var previousTimeMs = -1L
         var previousSmile: Float? = null
         try {
             retriever.setDataSource(context, sourceUri)
             val count = maxSamples.coerceIn(4, 360)
             val stepMs = (durationMs / count).coerceAtLeast(1_000L)
-            val faceStride = (count / 36).coerceAtLeast(1)
+            val faceStride = 1
             var timeMs = 0L
             while (timeMs < durationMs && sampledCount < count) {
                 val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -63,23 +59,23 @@ object VisualSignalExtractor {
                 } else retriever.getFrameAtTime(timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
                 if (bitmap != null) {
                     sampledCount++
-                    val cvSignals = motionAnalyzer.analyze(bitmap, timeMs, durationMs)
-                    if (cvSignals.isNotEmpty()) signals += cvSignals
-                    val luma = compute64Luma(bitmap)
-                    val prior = previousLuma
-                    if (cvSignals.isEmpty() && prior != null && previousTimeMs >= 0L) {
-                        val delta = meanAbsDiff(prior, luma)
-                        if (delta >= 7.5f && delta < 38f) signals += HighlightSignal(
-                            previousTimeMs, timeMs.coerceAtMost(durationMs), "visual_motion",
-                            ((delta - 7.5f) / 42f).coerceIn(0f, 1f), 0.42f
-                        )
-                    }
-                    previousLuma = luma
-                    previousTimeMs = timeMs
-
                     if (sampledCount == 1 || sampledCount % faceStride == 0 || sampledCount == count) {
                         val faces = detectFacesSuspend(detector, bitmap)
-                        val primary = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+                        val previousFace = facesOut.lastOrNull()
+                        val largestFace = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+                        val nearestFace = if (previousFace == null) null else faces.minByOrNull { face ->
+                            val candidateX = face.boundingBox.centerX().toFloat() / bitmap.width.coerceAtLeast(1)
+                            val candidateY = face.boundingBox.centerY().toFloat() / bitmap.height.coerceAtLeast(1)
+                            val dx = candidateX - previousFace.centerX
+                            val dy = candidateY - previousFace.centerY
+                            sqrt(dx * dx + dy * dy)
+                        }
+                        val nearestDistance = if (nearestFace != null && previousFace != null) {
+                            val dx = nearestFace.boundingBox.centerX().toFloat() / bitmap.width.coerceAtLeast(1) - previousFace.centerX
+                            val dy = nearestFace.boundingBox.centerY().toFloat() / bitmap.height.coerceAtLeast(1) - previousFace.centerY
+                            sqrt(dx * dx + dy * dy)
+                        } else Float.MAX_VALUE
+                        val primary = nearestFace?.takeIf { nearestDistance <= 0.28f } ?: largestFace
                         if (primary != null && bitmap.width > 0 && bitmap.height > 0) {
                             val centerX = (primary.boundingBox.centerX().toFloat() / bitmap.width).coerceIn(0f, 1f)
                             val centerY = (primary.boundingBox.centerY().toFloat() / bitmap.height).coerceIn(0f, 1f)
@@ -113,7 +109,6 @@ object VisualSignalExtractor {
         } catch (_: Throwable) {
             // Optional visual analysis must not abort the complete long-to-short job.
         } finally {
-            motionAnalyzer.close()
             runCatching { retriever.release() }
             runCatching { detector.close() }
         }
@@ -128,6 +123,7 @@ object VisualSignalExtractor {
                     .copy(message = "TransNetV2 failed; PySceneDetect fallback used: ${error.message}")
             } else throw error
         }
+        signals += sceneResult.motionSignals
         signals += sceneResult.boundariesMs.map { cut ->
             HighlightSignal((cut - 900L).coerceAtLeast(0L), (cut + 900L).coerceAtMost(durationMs),
                 "scene_cut", 0.62f, if (sceneResult.engineUsed == SceneDetectionEngine.TRANSNETV2) 0.92f else 0.78f)
@@ -176,22 +172,4 @@ object VisualSignalExtractor {
             .addOnFailureListener { if (cont.isActive) cont.resume(emptyList()) }
     }
 
-    private fun compute64Luma(bitmap: Bitmap): IntArray {
-        val w = bitmap.width.coerceAtLeast(1); val h = bitmap.height.coerceAtLeast(1)
-        val grid = IntArray(64)
-        for (gy in 0 until 8) for (gx in 0 until 8) {
-            val x = ((gx + 0.5f) * w / 8f).toInt().coerceIn(0, w - 1)
-            val y = ((gy + 0.5f) * h / 8f).toInt().coerceIn(0, h - 1)
-            val color = bitmap.getPixel(x, y)
-            grid[gy * 8 + gx] = (((color shr 16) and 255) * 30 + ((color shr 8) and 255) * 59 + (color and 255) * 11) / 100
-        }
-        return grid
-    }
-
-    private fun meanAbsDiff(a: IntArray, b: IntArray): Float {
-        if (a.size != b.size || a.isEmpty()) return 0f
-        var sum = 0L
-        for (i in a.indices) sum += abs(a[i] - b[i])
-        return sum.toFloat() / a.size
-    }
 }
