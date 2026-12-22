@@ -141,9 +141,27 @@ fun ClipStudioEditorScreen(
             }
         }
     }
-    var isPlaying by remember { mutableStateOf(true) }
+    var isPlaying by remember { mutableStateOf(false) }
     var showExportPreview by remember { mutableStateOf(false) }
     var currentPosMs by remember { mutableLongStateOf(state.startMs) }
+    var playerError by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isNowPlaying: Boolean) {
+                isPlaying = isNowPlaying
+            }
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                playerError = error.errorCodeName
+                isPlaying = false
+            }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) playerError = null
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose { exoPlayer.removeListener(listener) }
+    }
 
     DisposableEffect(exoPlayer, blurBgPlayer) {
         onDispose {
@@ -157,19 +175,34 @@ fun ClipStudioEditorScreen(
         blurBgPlayer.setPlaybackSpeed(state.playbackSpeed)
         blurBgPlayer.volume = 0f
         while (true) {
-            currentPosMs = exoPlayer.currentPosition
             val needsSecondPreview = state.layoutMode == CanvasLayoutMode.BLUR_BG ||
                 state.layoutMode == CanvasLayoutMode.GAMING_SPLIT ||
                 state.layoutMode == CanvasLayoutMode.DUAL_PIP
-            if (currentPosMs >= state.endMs || currentPosMs < state.startMs) {
-                exoPlayer.seekTo(state.startMs)
-                blurBgPlayer.seekTo(state.startMs)
-            } else if (needsSecondPreview && kotlin.math.abs(blurBgPlayer.currentPosition - currentPosMs) > 120L) {
-                blurBgPlayer.seekTo(currentPosMs)
+
+            // Do not enforce trim bounds until Media3 has a valid timeline. Seeking every
+            // polling tick while BUFFERING/IDLE can continually restart preparation.
+            if (exoPlayer.playbackState == Player.STATE_READY) {
+                currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                when {
+                    currentPosMs >= state.endMs -> {
+                        val resume = exoPlayer.playWhenReady
+                        exoPlayer.seekTo(state.startMs)
+                        if (resume) exoPlayer.play()
+                    }
+                    currentPosMs < state.startMs -> exoPlayer.seekTo(state.startMs)
+                }
             }
-            if (!needsSecondPreview || !exoPlayer.playWhenReady) blurBgPlayer.pause()
-            else blurBgPlayer.play()
-            delay(60L)
+
+            if (!needsSecondPreview || !exoPlayer.isPlaying) {
+                if (blurBgPlayer.isPlaying) blurBgPlayer.pause()
+            } else if (blurBgPlayer.playbackState == Player.STATE_READY) {
+                val primaryPosition = exoPlayer.currentPosition
+                if (kotlin.math.abs(blurBgPlayer.currentPosition - primaryPosition) > 250L) {
+                    blurBgPlayer.seekTo(primaryPosition)
+                }
+                if (!blurBgPlayer.isPlaying) blurBgPlayer.play()
+            }
+            delay(100L)
         }
     }
 
@@ -893,9 +926,21 @@ fun ClipStudioEditorScreen(
             ) {
                 when (selectedTab) {
                     0 -> { // Trim & Speed
-                        val minF = state.windowMinMs.toFloat()
-                        val maxF = state.windowMaxMs.toFloat().coerceAtLeast(minF + 1000f)
-                        Text("Active Range: ${"%.1f".format((state.startMs - state.windowMinMs) / 1000f)}s - ${"%.1f".format((state.endMs - state.windowMinMs) / 1000f)}s (${"%.1f".format(clipLenSec)}s)", color = sc.textPrimary, fontWeight = FontWeight.SemiBold)
+                        val timelineWindow = ClipTimelineWindow(state.windowMinMs, state.windowMaxMs)
+                        val timelineDurationMs = timelineWindow.durationMs
+                        val localStartMs = timelineWindow.toLocalMs(state.startMs)
+                        val localEndMs = timelineWindow.toLocalMs(state.endMs)
+                        val maxF = timelineDurationMs.toFloat().coerceAtLeast(1000f)
+                        Text(
+                            "Clip timeline  00:00 — ${formatTimelineTime(timelineDurationMs)}",
+                            color = sc.textPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "Selected: ${formatTimelineTime(localStartMs)} — ${formatTimelineTime(localEndMs)}  (${"%.1f".format(clipLenSec)}s)",
+                            color = sc.textSecondary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
                         state.hookMarkerMs?.let { hookMs ->
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("AI hook marker: ${"%.1f".format(hookMs / 1000f)}s", style = MaterialTheme.typography.bodySmall, color = sc.accent)
@@ -908,22 +953,24 @@ fun ClipStudioEditorScreen(
                             }
                         }
                         Slider(
-                            value = state.startMs.toFloat().coerceIn(minF, maxF),
-                            onValueChange = {
-                                val v = it.toLong().coerceIn(state.windowMinMs, (state.endMs - 1000L).coerceAtLeast(state.windowMinMs))
+                            value = localStartMs.toFloat().coerceIn(0f, maxF),
+                            onValueChange = { localMs ->
+                                val sourceMs = timelineWindow.toSourceMs(localMs.toLong())
+                                val v = sourceMs.coerceIn(state.windowMinMs, (state.endMs - 1000L).coerceAtLeast(state.windowMinMs))
                                 state = state.copy(startMs = v)
                                 exoPlayer.seekTo(v)
                                 blurBgPlayer.seekTo(v)
                             },
-                            valueRange = minF..maxF
+                            valueRange = 0f..maxF
                         )
                         Slider(
-                            value = state.endMs.toFloat().coerceIn(minF, maxF),
-                            onValueChange = {
-                                val v = it.toLong().coerceIn((state.startMs + 1000L).coerceAtMost(state.windowMaxMs), state.windowMaxMs)
+                            value = localEndMs.toFloat().coerceIn(0f, maxF),
+                            onValueChange = { localMs ->
+                                val sourceMs = timelineWindow.toSourceMs(localMs.toLong())
+                                val v = sourceMs.coerceIn((state.startMs + 1000L).coerceAtMost(state.windowMaxMs), state.windowMaxMs)
                                 state = state.copy(endMs = v)
                             },
-                            valueRange = minF..maxF
+                            valueRange = 0f..maxF
                         )
                         Text("Quick Duration Presets", color = sc.textPrimary, style = MaterialTheme.typography.titleSmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1611,4 +1658,10 @@ private fun GamingCropPreviewPlayer(
             }
         )
     }
+}
+
+
+private fun formatTimelineTime(milliseconds: Long): String {
+    val seconds = (milliseconds.coerceAtLeast(0L) / 1000L)
+    return "%02d:%02d".format(seconds / 60L, seconds % 60L)
 }
