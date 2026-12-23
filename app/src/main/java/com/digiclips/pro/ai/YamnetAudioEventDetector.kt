@@ -21,7 +21,7 @@ data class YamnetModelLoadResult(
 
 /**
  * Optional on-device YAMNet audio event analysis.
- * Accepts the app's existing 16 kHz mono PCM stream, uses overlapping 0.975 s windows,
+ * Accepts the app's existing 16 kHz mono PCM stream, uses sequential ~0.975 s windows,
  * and emits timestamped laughter/applause/cheering/vocal-reaction signals.
  */
 class YamnetAudioEventDetector private constructor(modelFile: File) : AutoCloseable {
