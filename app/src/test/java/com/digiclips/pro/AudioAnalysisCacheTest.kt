@@ -12,6 +12,23 @@ import java.io.File
 import kotlin.io.path.createTempDirectory
 
 class AudioAnalysisCacheTest {
+    @Test fun legacyCacheWithoutYamnetFieldRemainsReadable() {
+        val dir = createTempDirectory(prefix = "audio-cache-legacy-test").toFile()
+        try {
+            val cacheDir = File(dir, "cache").apply { mkdirs() }
+            val key = "legacy-key"
+            File(cacheDir, "$key.json").writeText(
+                """{"key":"legacy-key","binSec":1,"decodedSec":2,"rms":[0.2,0.4],"cues":[],"vad":[],"exact":false,"whisperCount":0,"vadMs":0,"whisperMs":0}"""
+            )
+            val loaded = AudioAnalysisCache(cacheDir).load(key)
+            assertNotNull(loaded)
+            assertTrue(loaded!!.yamnetSignals.isEmpty())
+            assertEquals(2, loaded.energy.totalDecodedSec)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun audioAnalysisRoundTripsAndFingerprintChangesWithSourceVersion() {
         val dir = createTempDirectory(prefix = "audio-cache-test").toFile()
         val source = File(dir, "source.mp4").apply { writeBytes(ByteArray(128)) }
