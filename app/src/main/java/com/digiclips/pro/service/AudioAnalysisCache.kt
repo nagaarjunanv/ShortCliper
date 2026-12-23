@@ -1,5 +1,6 @@
 package com.digiclips.pro.service
 
+import com.digiclips.pro.ai.HighlightSignal
 import com.digiclips.pro.audio.AudioEnergySummary
 import com.digiclips.pro.audio.VadSpeechInterval
 import com.digiclips.pro.video.WordCue
@@ -19,7 +20,9 @@ data class CachedAudioAnalysis(
     val exactTimestamps: Boolean,
     val whisperDecodeCount: Int,
     val vadProcessingMs: Long,
-    val whisperDecodeMs: Long
+    val whisperDecodeMs: Long,
+    /** Sparse YAMNet events from the same decode pass; absent in older cache files. */
+    val yamnetSignals: List<HighlightSignal> = emptyList()
 )
 
 class AudioAnalysisCache(private val directory: File) {
@@ -49,6 +52,21 @@ class AudioAnalysisCache(private val directory: File) {
                 val end = item.optLong("e", -1L)
                 if (start < 0L || end <= start) null else VadSpeechInterval(start, end)
             }
+            val yamnetJson = root.optJSONArray("yamnet") ?: JSONArray()
+            val yamnetSignals = (0 until yamnetJson.length()).mapNotNull { i ->
+                val item = yamnetJson.optJSONObject(i) ?: return@mapNotNull null
+                val start = item.optLong("s", -1L)
+                val end = item.optLong("e", -1L)
+                val kind = item.optString("k", "")
+                if (start < 0L || end <= start || kind.isBlank()) null
+                else HighlightSignal(
+                    startMs = start,
+                    endMs = end,
+                    kind = kind,
+                    strength = item.optDouble("v", 0.0).toFloat().coerceIn(0f, 1f),
+                    confidence = item.optDouble("c", 0.0).toFloat().coerceIn(0f, 1f)
+                )
+            }
             CachedAudioAnalysis(
                 energy = AudioEnergySummary(root.optInt("binSec", 1).coerceAtLeast(1), bins, root.optInt("decodedSec", 0).coerceAtLeast(0)),
                 cues = cues,
@@ -56,7 +74,8 @@ class AudioAnalysisCache(private val directory: File) {
                 exactTimestamps = root.optBoolean("exact", false),
                 whisperDecodeCount = root.optInt("whisperCount", 0).coerceAtLeast(0),
                 vadProcessingMs = root.optLong("vadMs", 0L).coerceAtLeast(0L),
-                whisperDecodeMs = root.optLong("whisperMs", 0L).coerceAtLeast(0L)
+                whisperDecodeMs = root.optLong("whisperMs", 0L).coerceAtLeast(0L),
+                yamnetSignals = yamnetSignals
             ).takeIf { it.energy.totalDecodedSec > 0 }
         }.getOrNull()
     }
@@ -75,6 +94,12 @@ class AudioAnalysisCache(private val directory: File) {
             put("vad", JSONArray().apply {
                 value.vadIntervals.forEach { interval -> put(JSONObject().apply {
                     put("s", interval.startMs); put("e", interval.endMs)
+                }) }
+            })
+            put("yamnet", JSONArray().apply {
+                value.yamnetSignals.forEach { signal -> put(JSONObject().apply {
+                    put("s", signal.startMs); put("e", signal.endMs); put("k", signal.kind)
+                    put("v", signal.strength.toDouble()); put("c", signal.confidence.toDouble())
                 }) }
             })
             put("exact", value.exactTimestamps)
