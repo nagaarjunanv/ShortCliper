@@ -243,6 +243,7 @@ fun ClipStudioEditorScreen(
         exoPlayer.setPlaybackSpeed(state.playbackSpeed)
         blurBgPlayer.setPlaybackSpeed(state.playbackSpeed)
         blurBgPlayer.volume = 0f
+        var lastSecondarySyncAtMs = 0L
         while (true) {
             val needsSecondPreview = state.layoutMode == CanvasLayoutMode.BLUR_BG ||
                 state.layoutMode == CanvasLayoutMode.GAMING_SPLIT ||
@@ -266,12 +267,17 @@ fun ClipStudioEditorScreen(
                 if (blurBgPlayer.isPlaying) blurBgPlayer.pause()
             } else if (blurBgPlayer.playbackState == Player.STATE_READY) {
                 val primaryPosition = exoPlayer.currentPosition
-                if (kotlin.math.abs(blurBgPlayer.currentPosition - primaryPosition) > 250L) {
+                val driftMs = kotlin.math.abs(blurBgPlayer.currentPosition - primaryPosition)
+                val nowMs = System.currentTimeMillis()
+                // Frequent corrective seeks fight decoder clocks and create visible preview stutter.
+                // Let both players run; correct only substantial drift and throttle corrections.
+                if (driftMs > 750L && nowMs - lastSecondarySyncAtMs >= 1_500L) {
                     blurBgPlayer.seekTo(primaryPosition)
+                    lastSecondarySyncAtMs = nowMs
                 }
                 if (!blurBgPlayer.isPlaying) blurBgPlayer.play()
             }
-            delay(100L)
+            delay(250L)
         }
     }
 
