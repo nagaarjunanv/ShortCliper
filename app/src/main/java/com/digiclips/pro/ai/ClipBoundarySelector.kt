@@ -99,6 +99,26 @@ object ClipBoundarySelector {
                 if (!tooClose) selected += cand
             }
         }
+        if (selected.size >= maxClips) return selected
+
+        // If scored windows collapse onto the same scene after boundary snapping,
+        // provide distinct coverage segments when the source can fit the requested count.
+        // These are explicitly lower-confidence fallbacks, not AI-discovered highlights.
+        if (videoDurationMs >= maxClips.toLong() * exactLength) {
+            val fallbackSegments = (0 until maxClips).map { index ->
+                val start = index.toLong() * exactLength
+                RawClipProposal(
+                    startMs = start,
+                    endMs = start + exactLength,
+                    hookHeadline = "",
+                    llmScore = null,
+                    summary = "Fallback segment " + (index + 1) + "; no additional distinct scored moment was available.",
+                    whyViral = "Coverage fallback: generated to satisfy the requested clip count without reusing footage.",
+                    storyboard = com.digiclips.pro.editor.ClipStoryboard()
+                )
+            }
+            if (fallbackSegments.size > selected.size) return fallbackSegments
+        }
         return selected
     }
 
