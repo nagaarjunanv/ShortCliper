@@ -28,7 +28,10 @@ data class LocalAiModel(
     val tier: ModelTier,
     val files: List<ModelFileSpec>,
     val isRecommended: Boolean = false,
-    val isMultimodal: Boolean = false
+    val isMultimodal: Boolean = false,
+    val isAuxiliary: Boolean = false,
+    val expectedBytes: Long? = null,
+    val sha256: String? = null
 )
 
 object ModelCatalog {
@@ -145,6 +148,36 @@ object ModelCatalog {
             isRecommended = true
         ),
         LocalAiModel(
+            id = "yamnet_audio_events",
+            name = "YAMNet Audio Events",
+            subtitle = "521-class audio model for laughter, applause, cheering and vocal reactions. Runs on-device.",
+            sizeLabel = "~16 MB",
+            minRamGb = 3,
+            tier = ModelTier.BALANCED,
+            files = listOf(ModelFileSpec(
+                "yamnet.onnx",
+                "https://huggingface.co/rostrumstudios/yamnet/resolve/8a60ee8/yamnet.onnx"
+            )),
+            isAuxiliary = true,
+            expectedBytes = 16_093_603L,
+            sha256 = "1510041dce24a2e9e84ec546807ac408ae496da6d1ed41bc3ccba649623f8e19"
+        ),
+        LocalAiModel(
+            id = "transnetv2_scene",
+            name = "TransNetV2 Scene Detection",
+            subtitle = "Temporal scene-boundary model. Optional high-detail visual scan; slower than Fast scene scan.",
+            sizeLabel = "~31 MB",
+            minRamGb = 4,
+            tier = ModelTier.HIGH_ACCURACY,
+            files = listOf(ModelFileSpec(
+                "transnetv2.onnx",
+                "https://github.com/compilons/videosteno-models/releases/download/transnetv2-v1/transnetv2.onnx"
+            )),
+            isAuxiliary = true,
+            expectedBytes = 31_254_511L,
+            sha256 = "43d4e5c404c8ae06f8cb5a196c13bebf739381d432ddb6bd2d9d3a488e77b436"
+        ),
+        LocalAiModel(
             id = "gemma4_e2b",
             name = "Gemma 4 E2B (Multimodal Vision + Text)",
             subtitle = "Best editing & hook reasoning. Inspects sampled video frames alongside transcripts.",
@@ -175,7 +208,7 @@ class ModelStorageManager(private val context: Context) {
 
     fun isDownloaded(model: LocalAiModel): Boolean = model.files.all { spec ->
         val f = File(modelsDir, spec.fileName)
-        f.exists() && f.length() > 100_000L
+        f.isFile && f.length() > 100_000L && (model.expectedBytes == null || f.length() == model.expectedBytes)
     }
 
     fun getActiveModelId(): String? = prefs.getString("active_model_id", null)
@@ -215,6 +248,15 @@ class ModelStorageManager(private val context: Context) {
         error("Too many redirects for $urlStr")
     }
 
+    private fun sha256(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
     fun downloadModel(model: LocalAiModel): Flow<Int> = flow {
         val totalFiles = model.files.size.coerceAtLeast(1)
         model.files.forEachIndexed { idx, spec ->
@@ -250,7 +292,9 @@ class ModelStorageManager(private val context: Context) {
                     }
                 }
                 if (downloaded <= 100_000L) error("Downloaded model file is unexpectedly small: ${spec.fileName}")
+                if (model.expectedBytes != null && downloaded != model.expectedBytes) error("Unexpected model size for ${spec.fileName}: $downloaded bytes")
                 if (fileBytes > 0L && downloaded != fileBytes) error("Incomplete model download for ${spec.fileName}: $downloaded / $fileBytes bytes")
+                if (model.sha256 != null && sha256(tmp) != model.sha256) error("SHA-256 verification failed for ${spec.fileName}. Please retry.")
                 runCatching { Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE) }
                     .getOrElse {
                         Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
@@ -261,7 +305,7 @@ class ModelStorageManager(private val context: Context) {
                 if (!committed) tmp.delete()
             }
         }
-        if (model.tier != ModelTier.SPEECH) {
+        if (model.tier != ModelTier.SPEECH && !model.isAuxiliary) {
             setActiveModel(model.id)
         }
         emit(100)
