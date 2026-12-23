@@ -13,8 +13,8 @@ android {
         applicationId = "com.digiclips.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 43
-        versionName = "21.6.0"
+        versionCode = 44
+        versionName = "21.6.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
