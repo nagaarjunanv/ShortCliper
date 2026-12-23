@@ -32,7 +32,7 @@ class YamnetAudioEventDetector private constructor(modelFile: File) : AutoClosea
     }
     private val session = environment.createSession(modelFile.absolutePath, options)
     private val inputName = session.inputNames.first()
-    private val outputName = session.outputNames.first()
+    private val outputName = session.outputNames.firstOrNull { it.contains("score", ignoreCase = true) } ?: session.outputNames.first()
     private val inputShape: LongArray = run {
         val info = session.inputInfo[inputName]?.info as? TensorInfo
             ?: error("YAMNet input is not a tensor.")
@@ -120,7 +120,8 @@ class YamnetAudioEventDetector private constructor(modelFile: File) : AutoClosea
 
     companion object {
         private const val WINDOW_SAMPLES = 15_600
-        private const val HOP_SAMPLES = 8_000
+        // Non-overlapping ~0.975s windows halve model invocations on mobile CPUs.
+        private const val HOP_SAMPLES = WINDOW_SAMPLES
         private const val MODEL_BYTES = 16_093_603L
         private const val MODEL_SHA256 = "1510041dce24a2e9e84ec546807ac408ae496da6d1ed41bc3ccba649623f8e19"
         private const val MODEL_URL = "https://huggingface.co/rostrumstudios/yamnet/resolve/8a60ee8/yamnet.onnx"
@@ -135,7 +136,12 @@ class YamnetAudioEventDetector private constructor(modelFile: File) : AutoClosea
                 }
             }.fold(
                 onSuccess = { YamnetModelLoadResult(it.first, it.second) },
-                onFailure = { YamnetModelLoadResult(null, "YAMNet unavailable; continuing without audio-event classification: ${it.message}") }
+                onFailure = {
+                    val cause = generateSequence(it as Throwable?) { current -> current.cause }
+                        .take(4)
+                        .joinToString(" -> ") { err -> "${err.javaClass.simpleName}: ${err.message ?: "no details"}" }
+                    YamnetModelLoadResult(null, "YAMNet unavailable; continuing without audio-event classification. $cause")
+                }
             )
         }
 
