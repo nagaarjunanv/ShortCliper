@@ -12,6 +12,16 @@ import org.opencv.video.Video
 import kotlin.math.sqrt
 
 /**
+ * OpenCV is packaged in the APK. Initialize its native runtime once per process; it is not a
+ * separately downloaded model. All analyzers share this initialization result.
+ */
+private object OpenCvRuntime {
+    val available: Boolean by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        runCatching { OpenCVLoader.initLocal() }.getOrDefault(false)
+    }
+}
+
+/**
  * Low-resolution Farneback optical flow. Separates local movement from the average frame-wide
  * vector so camera pans are not mistaken for subject action. This is motion analysis, not semantic
  * action recognition.
@@ -19,7 +29,7 @@ import kotlin.math.sqrt
 class OpenCvMotionAnalyzer : AutoCloseable {
     private var previousGray: Mat? = null
     private var previousTimeMs = -1L
-    private val available = runCatching { OpenCVLoader.initLocal() }.getOrDefault(false)
+    private val available = OpenCvRuntime.available
     val isAvailable: Boolean get() = available
 
     fun analyze(bitmap: Bitmap, timeMs: Long, durationMs: Long): List<HighlightSignal> {

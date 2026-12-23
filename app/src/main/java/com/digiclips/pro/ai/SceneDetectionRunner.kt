@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
-import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
@@ -13,10 +12,9 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.nio.ByteBuffer
+import java.nio.FloatBuffer
 import java.security.MessageDigest
 import kotlin.math.abs
-import kotlin.math.exp
 
 /** On-device scene detection plus OpenCV optical-flow signals sampled on the same frame pass. */
 object SceneDetectionRunner {
@@ -79,7 +77,7 @@ object SceneDetectionRunner {
         try {
             retriever.setDataSource(context, uri)
             while (windowStart < frameCount) {
-                val input = ByteBuffer.allocateDirect(100 * 27 * 48 * 3)
+                val input = FloatBuffer.allocate(100 * 27 * 48 * 3)
                 var lastBitmap: Bitmap? = null
                 for (offset in 0 until 100) {
                     val frameIndex = (windowStart + offset).coerceAtMost(frameCount - 1)
@@ -95,18 +93,24 @@ object SceneDetectionRunner {
                             lastBitmap?.recycle()
                             lastBitmap = bitmap
                         }
-                    } else repeat(48 * 27) { input.put(0); input.put(0); input.put(0) }
+                    } else repeat(48 * 27) { input.put(0f); input.put(0f); input.put(0f) }
                 }
                 lastBitmap?.recycle()
                 input.flip()
-                val tensor = OnnxTensor.createTensor(env, input, longArrayOf(1, 100, 27, 48, 3), OnnxJavaType.UINT8)
+                val tensor = OnnxTensor.createTensor(env, input, longArrayOf(1, 100, 27, 48, 3))
                 try {
-                    val result = session.run(mapOf("frames" to tensor))
+                    val inputName = session.inputNames.firstOrNull()
+                        ?: error("TransNetV2 input tensor missing")
+                    val outputName = session.outputNames.firstOrNull { it.contains("single_frame_predictions") }
+                        ?: session.outputNames.firstOrNull()
+                        ?: error("TransNetV2 output tensor missing")
+                    val result = session.run(mapOf(inputName to tensor))
                     try {
-                        val outputValue = result.get("single_frame_predictions").orElseThrow { IllegalStateException("TransNetV2 output tensor missing") }
+                        val outputValue = result.get(outputName).orElseThrow { IllegalStateException("TransNetV2 output tensor missing: $outputName") }
                         val values = flatten((outputValue as OnnxTensor).value)
                         for (i in values.indices) {
-                            val probability = 1.0 / (1.0 + exp(-values[i].toDouble()))
+                            // The TransNetV2 single-frame head returns probabilities [0, 1].
+                            val probability = values[i].toDouble().coerceIn(0.0, 1.0)
                             val timeMs = (windowStart + i) * 40L
                             if (probability >= 0.50 && timeMs > 0L && timeMs < durationMs &&
                                 (cuts.isEmpty() || timeMs - cuts.last() >= 480L)) cuts += timeMs
@@ -199,13 +203,13 @@ object SceneDetectionRunner {
         return total / 64f
     }
 
-    private fun appendRgb(bitmap: Bitmap, output: ByteBuffer) {
+    private fun appendRgb(bitmap: Bitmap, output: FloatBuffer) {
         val pixels = IntArray(48 * 27)
         bitmap.getPixels(pixels, 0, 48, 0, 0, 48, 27)
         pixels.forEach { color ->
-            output.put(((color shr 16) and 255).toByte())
-            output.put(((color shr 8) and 255).toByte())
-            output.put((color and 255).toByte())
+            output.put(((color shr 16) and 255).toFloat())
+            output.put(((color shr 8) and 255).toFloat())
+            output.put((color and 255).toFloat())
         }
     }
 

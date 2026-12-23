@@ -141,6 +141,29 @@ fun ClipStudioEditorScreen(
             }
         }
     }
+    // Keep export preview on separate players: two PlayerViews sharing one ExoPlayer
+    // can steal the video surface from the editor when the dialog is dismissed.
+    val exportPreviewPlayer = remember(state.sourceUriString) {
+        ExoPlayer.Builder(context).build().apply {
+            if (state.sourceUriString.isNotBlank()) {
+                setMediaItem(MediaItem.fromUri(Uri.parse(state.sourceUriString)))
+            }
+            playWhenReady = false
+        }
+    }
+    val exportPreviewBlurPlayer = remember(state.sourceUriString) {
+        ExoPlayer.Builder(context).build().apply {
+            volume = 0f
+            if (state.sourceUriString.isNotBlank()) {
+                setMediaItem(MediaItem.fromUri(Uri.parse(state.sourceUriString)))
+            }
+            playWhenReady = false
+        }
+    }
+    var editorWasPlayingBeforePreview by remember { mutableStateOf(false) }
+    var editorPositionBeforePreview by remember { mutableLongStateOf(state.startMs) }
+    var previewSessionActive by remember { mutableStateOf(false) }
+
     var isPlaying by remember { mutableStateOf(false) }
     var showExportPreview by remember { mutableStateOf(false) }
     var currentPosMs by remember { mutableLongStateOf(state.startMs) }
@@ -169,6 +192,48 @@ fun ClipStudioEditorScreen(
         onDispose {
             exoPlayer.release()
             blurBgPlayer.release()
+        }
+    }
+
+    DisposableEffect(exportPreviewPlayer, exportPreviewBlurPlayer) {
+        onDispose {
+            exportPreviewPlayer.release()
+            exportPreviewBlurPlayer.release()
+        }
+    }
+
+    LaunchedEffect(showExportPreview, exportPreviewPlayer, exportPreviewBlurPlayer) {
+        if (showExportPreview) {
+            previewSessionActive = true
+            editorPositionBeforePreview = exoPlayer.currentPosition
+                .coerceIn(state.startMs, state.endMs.coerceAtLeast(state.startMs))
+            editorWasPlayingBeforePreview = exoPlayer.isPlaying || exoPlayer.playWhenReady
+            exoPlayer.pause()
+            blurBgPlayer.pause()
+            exportPreviewPlayer.setPlaybackSpeed(state.playbackSpeed)
+            exportPreviewBlurPlayer.setPlaybackSpeed(state.playbackSpeed)
+            if (exportPreviewPlayer.playbackState == Player.STATE_IDLE) exportPreviewPlayer.prepare()
+            exportPreviewPlayer.seekTo(editorPositionBeforePreview)
+            val needsSecondary = state.layoutMode == CanvasLayoutMode.BLUR_BG ||
+                state.layoutMode == CanvasLayoutMode.GAMING_SPLIT ||
+                state.layoutMode == CanvasLayoutMode.DUAL_PIP
+            if (needsSecondary) {
+                if (exportPreviewBlurPlayer.playbackState == Player.STATE_IDLE) exportPreviewBlurPlayer.prepare()
+                exportPreviewBlurPlayer.seekTo(editorPositionBeforePreview)
+            }
+            exportPreviewPlayer.playWhenReady = editorWasPlayingBeforePreview
+            exportPreviewBlurPlayer.playWhenReady = needsSecondary && editorWasPlayingBeforePreview
+        } else if (previewSessionActive) {
+            previewSessionActive = false
+            exportPreviewPlayer.pause()
+            exportPreviewBlurPlayer.pause()
+            exportPreviewPlayer.stop()
+            exportPreviewBlurPlayer.stop()
+            val restorePosition = editorPositionBeforePreview
+                .coerceIn(state.startMs, state.endMs.coerceAtLeast(state.startMs))
+            exoPlayer.seekTo(restorePosition)
+            blurBgPlayer.seekTo(restorePosition)
+            if (editorWasPlayingBeforePreview) exoPlayer.play() else exoPlayer.pause()
         }
     }
 
@@ -1420,22 +1485,22 @@ fun ClipStudioEditorScreen(
                                 val topWeight = state.gamingTopSplitRatio.coerceIn(0.25f, 0.60f)
                                 Column(modalVideoModifier) {
                                     if (state.gamingHumanOnTop) {
-                                        GamingCropPreviewPlayer(blurBgPlayer, state.gamingHumanRect, Modifier.fillMaxWidth().weight(topWeight))
-                                        GamingCropPreviewPlayer(exoPlayer, state.gamingGameRect, Modifier.fillMaxWidth().weight(1f - topWeight))
+                                        GamingCropPreviewPlayer(exportPreviewBlurPlayer, state.gamingHumanRect, Modifier.fillMaxWidth().weight(topWeight))
+                                        GamingCropPreviewPlayer(exportPreviewPlayer, state.gamingGameRect, Modifier.fillMaxWidth().weight(1f - topWeight))
                                     } else {
-                                        GamingCropPreviewPlayer(exoPlayer, state.gamingGameRect, Modifier.fillMaxWidth().weight(topWeight))
-                                        GamingCropPreviewPlayer(blurBgPlayer, state.gamingHumanRect, Modifier.fillMaxWidth().weight(1f - topWeight))
+                                        GamingCropPreviewPlayer(exportPreviewPlayer, state.gamingGameRect, Modifier.fillMaxWidth().weight(topWeight))
+                                        GamingCropPreviewPlayer(exportPreviewBlurPlayer, state.gamingHumanRect, Modifier.fillMaxWidth().weight(1f - topWeight))
                                     }
                                 }
                             }
                             CanvasLayoutMode.BLUR_BG -> {
                                 AndroidView(
                                     factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
-                                        player = blurBgPlayer; useController = false
+                                        player = exportPreviewBlurPlayer; useController = false
                                         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                     } },
                                     update = { view ->
-                                        if (view.player !== blurBgPlayer) view.player = blurBgPlayer
+                                        if (view.player !== exportPreviewBlurPlayer) view.player = exportPreviewBlurPlayer
                                         view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                                             val radius = state.blurRadius.coerceIn(0f, 25f) * 1.7f
@@ -1444,14 +1509,14 @@ fun ClipStudioEditorScreen(
                                     }, modifier = modalVideoModifier
                                 )
                                 AndroidView(
-                                    factory = { ctx -> texturePlayerView(ctx).apply { player = exoPlayer; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT } },
-                                    update = { if (it.player !== exoPlayer) it.player = exoPlayer }, modifier = modalVideoModifier
+                                    factory = { ctx -> texturePlayerView(ctx).apply { player = exportPreviewPlayer; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT } },
+                                    update = { if (it.player !== exportPreviewPlayer) it.player = exportPreviewPlayer }, modifier = modalVideoModifier
                                 )
                             }
                             CanvasLayoutMode.DUAL_PIP -> {
                                 AndroidView(
-                                    factory = { ctx -> texturePlayerView(ctx).apply { player = exoPlayer; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM } },
-                                    update = { if (it.player !== exoPlayer) it.player = exoPlayer }, modifier = modalVideoModifier
+                                    factory = { ctx -> texturePlayerView(ctx).apply { player = exportPreviewPlayer; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM } },
+                                    update = { if (it.player !== exportPreviewPlayer) it.player = exportPreviewPlayer }, modifier = modalVideoModifier
                                 )
                                 val pipAlignment = when (state.pipCorner) {
                                     FacecamCorner.TOP_LEFT -> Alignment.TopStart
@@ -1461,19 +1526,19 @@ fun ClipStudioEditorScreen(
                                 }
                                 Box(Modifier.align(pipAlignment).padding(8.dp).width((170f * state.pipScale.coerceIn(0.22f, 0.46f)).dp).aspectRatio(0.85f).clip(RoundedCornerShape(8.dp)).border(1.dp, sc.accent, RoundedCornerShape(8.dp))) {
                                     AndroidView(
-                                        factory = { ctx -> texturePlayerView(ctx).apply { player = blurBgPlayer; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM } },
-                                        update = { if (it.player !== blurBgPlayer) it.player = blurBgPlayer }, modifier = Modifier.fillMaxSize()
+                                        factory = { ctx -> texturePlayerView(ctx).apply { player = exportPreviewBlurPlayer; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM } },
+                                        update = { if (it.player !== exportPreviewBlurPlayer) it.player = exportPreviewBlurPlayer }, modifier = Modifier.fillMaxSize()
                                     )
                                 }
                             }
                             else -> {
                                 AndroidView(
                                     factory = { ctx -> texturePlayerView(ctx).apply {
-                                        useController = false; player = exoPlayer
+                                        useController = false; player = exportPreviewPlayer
                                         resizeMode = if (state.layoutMode == CanvasLayoutMode.FULL_CROP || state.layoutMode == CanvasLayoutMode.FACE_TRACK) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                                     } },
                                     update = { view ->
-                                        if (view.player !== exoPlayer) view.player = exoPlayer
+                                        if (view.player !== exportPreviewPlayer) view.player = exportPreviewPlayer
                                         view.resizeMode = if (state.layoutMode == CanvasLayoutMode.FULL_CROP || state.layoutMode == CanvasLayoutMode.FACE_TRACK) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                                     }, modifier = modalVideoModifier.then(
                                         if (state.layoutMode == CanvasLayoutMode.FACE_TRACK) Modifier.graphicsLayer {

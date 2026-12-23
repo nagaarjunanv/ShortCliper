@@ -1131,7 +1131,7 @@ class ClipPipelineService : Service() {
             var openCvValidatedWindows = 0
             val visuallyRefined = audioRefined.map { source ->
                 val motionScan = OpenCvVideoMotionScanner.scan(source.file, source.startMs, source.endMs)
-                if (motionScan.engineAvailable) openCvValidatedWindows++
+                if (motionScan.engineAvailable && motionScan.sampledFrames >= 2) openCvValidatedWindows++
                 val localMotion = motionScan.signals.asSequence()
                     .filter { it.kind == "visual_motion" }
                     .maxOfOrNull { it.strength * it.confidence } ?: 0f
