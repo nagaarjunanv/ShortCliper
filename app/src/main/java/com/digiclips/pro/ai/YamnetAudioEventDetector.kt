@@ -21,8 +21,8 @@ data class YamnetModelLoadResult(
 
 /**
  * Optional on-device YAMNet audio event analysis.
- * Accepts the app's existing 16 kHz mono PCM stream, uses sequential ~0.975 s windows,
- * and emits timestamped laughter/applause/cheering/vocal-reaction signals.
+ * Accepts the app's existing 16 kHz mono PCM stream, samples alternate ~0.975 s windows
+ * (~1.95 s inference cadence), and emits timestamped supporting audio-event signals.
  */
 class YamnetAudioEventDetector private constructor(modelFile: File) : AutoCloseable {
     private val environment = OrtEnvironment.getEnvironment()
@@ -57,6 +57,7 @@ class YamnetAudioEventDetector private constructor(modelFile: File) : AutoClosea
             filled = 0
             windowStartSample = chunkStartSample.coerceAtLeast(0L)
             expectedNextSample = chunkStartSample.coerceAtLeast(0L)
+            windowIndex = 0
         }
         for (sample in pcm16kMono) {
             window[filled++] = sample.coerceIn(-1f, 1f)
