@@ -37,8 +37,8 @@ object SceneDetectionRunner {
         val motionAnalyzer = OpenCvMotionAnalyzer()
         try {
             retriever.setDataSource(context, uri)
-            val total = (durationMs / 500L).toInt().coerceAtMost(3600).coerceAtLeast(1)
-            val stepMs = (durationMs / total).coerceAtLeast(500L)
+            val total = (durationMs / 1_500L).toInt().coerceAtMost(1200).coerceAtLeast(1)
+            val stepMs = (durationMs / total).coerceAtLeast(1_500L)
             var previous: FloatArray? = null
             var lastCut = -1_000L
             for (index in 0 until total) {
