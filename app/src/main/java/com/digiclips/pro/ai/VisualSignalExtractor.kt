@@ -33,7 +33,7 @@ object VisualSignalExtractor {
         context: Context,
         sourceUri: Uri,
         durationMs: Long,
-        maxSamples: Int = 240,
+        maxSamples: Int = 120,
         sceneEngineName: String = SceneDetectionEngine.PYSCENEDETECT.name,
         onSceneProgress: (Int, Int) -> Unit = { _, _ -> }
     ): VisualAnalysisResult = withContext(Dispatchers.IO) {
@@ -52,7 +52,7 @@ object VisualSignalExtractor {
         try {
             retriever.setDataSource(context, sourceUri)
             val count = maxSamples.coerceIn(4, 360)
-            val stepMs = (durationMs / count).coerceAtLeast(1_000L)
+            val stepMs = (durationMs / count).coerceAtLeast(1_500L)
             val faceStride = 1
             var timeMs = 0L
             while (timeMs < durationMs && sampledCount < count) {
