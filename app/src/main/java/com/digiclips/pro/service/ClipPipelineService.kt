@@ -486,20 +486,24 @@ class ClipPipelineService : Service() {
             }
         }
 
+        val audioProcessingElapsedMs = SystemClock.elapsedRealtime() - audioStageStartedAt
+
         // Visual scan: OpenCV optical flow + sparse ML Kit face tracking + scene boundaries
         updateStatus(2, "Scanning OpenCV optical flow, face tracking & scene boundaries...")
+        val visualStageStartedAt = SystemClock.elapsedRealtime()
         val visualResult = VisualSignalExtractor.analyze(
             applicationContext, targetUri, durationMs,
             sceneEngineName = job.sceneDetectionEngineName,
             onSceneProgress = { done, total -> updateStatus(2, "Scene detection (${job.sceneDetectionEngineName}): $done / $total frames...") }
         )
+        val visualProcessingElapsedMs = SystemClock.elapsedRealtime() - visualStageStartedAt
         discoverySignals += visualResult.signals
 
-        val audioStageElapsedMs = SystemClock.elapsedRealtime() - audioStageStartedAt
+        val audioStageElapsedMs = audioProcessingElapsedMs + visualProcessingElapsedMs
         if (streamRes.isSuccess && energySummary.totalDecodedSec > 0) {
             val cacheNote = if (cachedAudio != null) "; reused cached audio analysis" else "; cached for reuse"
             val sourceNote = if (youtubeSourceReused) "; reused metadata-validated YouTube source" else ""
-            stageLogs += StageStatusLog("1. Import & Audio+Visual Scan", true, "Audio=${energySummary.totalDecodedSec}s + ${visualResult.sampledFrameCount} face frames / ${visualResult.sceneCutCount} scene cuts via ${visualResult.sceneEngineUsed} (${audioStageElapsedMs}ms)$sourceNote$cacheNote${if (visualResult.sceneEngineMessage.isNotBlank()) "; ${visualResult.sceneEngineMessage}" else ""}")
+            stageLogs += StageStatusLog("1. Import & Audio+Visual Scan", true, "Audio=${energySummary.totalDecodedSec}s; audio/cache/model work=${audioProcessingElapsedMs}ms; visual scan=${visualProcessingElapsedMs}ms; total=${audioStageElapsedMs}ms; ${visualResult.sampledFrameCount} face frames / ${visualResult.sceneCutCount} scene cuts via ${visualResult.sceneEngineUsed}$sourceNote$cacheNote${if (visualResult.sceneEngineMessage.isNotBlank()) "; ${visualResult.sceneEngineMessage}" else ""}")
             val timingNote = if (exactTimestamps) "exact token timestamps" else "estimated VAD/subtitle-segment timing"
             stageLogs += StageStatusLog("2. Transcribe Audio", allCues.isNotEmpty(), "ASR=$asrModelName; Words=${allCues.size}; VAD segments=${vadIntervals.size}; Whisper decodes=$whisperDecodeCount; VAD=${vadProcessingMs}ms; Whisper decode=${whisperDecodeMs}ms${if (cachedAudio != null) " (cache hit)" else ""} ($timingNote)")
         } else {
