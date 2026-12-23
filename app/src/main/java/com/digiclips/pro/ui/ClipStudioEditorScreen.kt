@@ -202,8 +202,8 @@ fun ClipStudioEditorScreen(
         }
     }
 
-    LaunchedEffect(showExportPreview, exportPreviewPlayer, exportPreviewBlurPlayer) {
-        if (showExportPreview) {
+    LaunchedEffect(showExportPreview, showGamingDialog, exportPreviewPlayer, exportPreviewBlurPlayer) {
+        if (showExportPreview || showGamingDialog) {
             previewSessionActive = true
             editorPositionBeforePreview = exoPlayer.currentPosition
                 .coerceIn(state.startMs, state.endMs.coerceAtLeast(state.startMs))
@@ -214,9 +214,11 @@ fun ClipStudioEditorScreen(
             exportPreviewBlurPlayer.setPlaybackSpeed(state.playbackSpeed)
             if (exportPreviewPlayer.playbackState == Player.STATE_IDLE) exportPreviewPlayer.prepare()
             exportPreviewPlayer.seekTo(editorPositionBeforePreview)
-            val needsSecondary = state.layoutMode == CanvasLayoutMode.BLUR_BG ||
+            val needsSecondary = showExportPreview && (
+                state.layoutMode == CanvasLayoutMode.BLUR_BG ||
                 state.layoutMode == CanvasLayoutMode.GAMING_SPLIT ||
                 state.layoutMode == CanvasLayoutMode.DUAL_PIP
+            )
             if (needsSecondary) {
                 if (exportPreviewBlurPlayer.playbackState == Player.STATE_IDLE) exportPreviewBlurPlayer.prepare()
                 exportPreviewBlurPlayer.seekTo(editorPositionBeforePreview)
@@ -319,8 +321,8 @@ fun ClipStudioEditorScreen(
                         val boxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
                         AndroidView(
-                            factory = { ctx -> texturePlayerView(ctx).apply { useController = false; player = exoPlayer } },
-                            update = { if (it.player !== exoPlayer) it.player = exoPlayer },
+                            factory = { ctx -> texturePlayerView(ctx).apply { useController = false; player = exportPreviewPlayer } },
+                            update = { if (it.player !== exportPreviewPlayer) it.player = exportPreviewPlayer },
                             modifier = Modifier.fillMaxSize()
                         )
 
