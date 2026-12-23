@@ -6,9 +6,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AsrModelSelectorTest {
-    @Test fun longVideosPreferBaseThenTinyToAvoidSlowSmallModel() {
-        assertEquals(WhisperProfile.BASE, AsrModelSelector.choose(true, true, true, 240_000L))
-        assertEquals(WhisperProfile.TINY, AsrModelSelector.choose(true, false, true, 240_000L))
+    @Test fun longVideosPreferTinyForMobileSpeedAndFallBackSafely() {
+        assertEquals(WhisperProfile.TINY, AsrModelSelector.choose(true, true, true, 240_000L))
+        assertEquals(WhisperProfile.BASE, AsrModelSelector.choose(false, true, true, 240_000L))
         assertEquals(WhisperProfile.SMALL, AsrModelSelector.choose(false, false, true, 240_000L))
     }
 
