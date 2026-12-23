@@ -47,6 +47,7 @@ class YamnetAudioEventDetector private constructor(modelFile: File) : AutoClosea
     private var filled = 0
     private var windowStartSample = -1L
     private var expectedNextSample = -1L
+    private var windowIndex = 0
     private val signals = mutableListOf<HighlightSignal>()
 
     @Synchronized
@@ -61,7 +62,9 @@ class YamnetAudioEventDetector private constructor(modelFile: File) : AutoClosea
             window[filled++] = sample.coerceIn(-1f, 1f)
             expectedNextSample++
             if (filled == WINDOW_SAMPLES) {
-                inferWindow()
+                // Sparse mobile inference: every other ~0.975s window. PCM still flows in one
+                // decode pass, but ONNX work is halved; YAMNet remains a supporting cue only.
+                if (windowIndex++ % INFERENCE_STRIDE == 0) inferWindow()
                 System.arraycopy(window, HOP_SAMPLES, window, 0, WINDOW_SAMPLES - HOP_SAMPLES)
                 filled = WINDOW_SAMPLES - HOP_SAMPLES
                 windowStartSample += HOP_SAMPLES
@@ -77,6 +80,7 @@ class YamnetAudioEventDetector private constructor(modelFile: File) : AutoClosea
         filled = 0
         windowStartSample = -1L
         expectedNextSample = -1L
+        windowIndex = 0
         signals.clear()
     }
 
@@ -120,7 +124,8 @@ class YamnetAudioEventDetector private constructor(modelFile: File) : AutoClosea
 
     companion object {
         private const val WINDOW_SAMPLES = 15_600
-        // Non-overlapping ~0.975s windows halve model invocations on mobile CPUs.
+        // Sample alternate non-overlapping windows (~1.95s cadence) to reduce CPU inference.
+        private const val INFERENCE_STRIDE = 2
         private const val HOP_SAMPLES = WINDOW_SAMPLES
         private const val MODEL_BYTES = 16_093_603L
         private const val MODEL_SHA256 = "1510041dce24a2e9e84ec546807ac408ae496da6d1ed41bc3ccba649623f8e19"
