@@ -329,11 +329,25 @@ class ClipPipelineService : Service() {
         )
         val audioCache = AudioAnalysisCache(File(filesDir, "analysis_cache/audio"))
         val cachedAudio = audioCache.load(cacheKey)
-        updateStatus(2, "Preparing on-device YAMNet laughter, applause & reaction detection...")
-        val yamnetLoad = if (durationMs >= 10_000L) YamnetAudioEventDetector.load(applicationContext)
-            else YamnetModelLoadResult(null, "Skipped for sources shorter than 10 seconds.")
+        updateStatus(2, if (cachedAudio != null) {
+            "Reusing cached audio, VAD, transcript & YAMNet analysis..."
+        } else {
+            "Preparing on-device YAMNet laughter, applause & reaction detection..."
+        })
+        // YAMNet shares the first audio decode pass. Never decode the whole source a second
+        // time just because the audio cache was hit; older cache entries simply omit YAMNet.
+        val yamnetLoad = if (cachedAudio == null && durationMs >= 10_000L) {
+            YamnetAudioEventDetector.load(applicationContext)
+        } else {
+            YamnetModelLoadResult(null, if (cachedAudio != null) {
+                "YAMNet reused from cache when available; second full-source decode skipped."
+            } else {
+                "Skipped for sources shorter than 10 seconds."
+            })
+        }
         val yamnetDetector = yamnetLoad.detector
         var yamnetChunkCount = 0
+        var yamnetSignals: List<HighlightSignal> = cachedAudio?.yamnetSignals.orEmpty()
         val streamRes: Result<Unit> = if (cachedAudio != null) {
             energySummary = cachedAudio.energy
             allCues = cachedAudio.cues
@@ -342,21 +356,6 @@ class ClipPipelineService : Service() {
             whisperDecodeCount = cachedAudio.whisperDecodeCount
             vadProcessingMs = cachedAudio.vadProcessingMs
             whisperDecodeMs = cachedAudio.whisperDecodeMs
-            if (yamnetDetector != null) withContext(Dispatchers.IO) {
-                runCatching {
-                    AudioDecoder.stream16kMonoChunks(
-                        context = applicationContext,
-                        uri = targetUri,
-                        startMs = 0L,
-                        endMs = Long.MAX_VALUE,
-                        chunkDurationSec = 60,
-                        shouldCancel = { cancelRequested }
-                    ) { chunkStartSample, pcmChunk ->
-                        yamnetChunkCount++
-                        yamnetDetector.acceptChunk(chunkStartSample, pcmChunk)
-                    }
-                }
-            }
             Result.success(Unit)
         } else withContext(Dispatchers.IO) {
             runCatching {
@@ -390,15 +389,21 @@ class ClipPipelineService : Service() {
                 }
             }
         }
-        val yamnetReady = yamnetDetector != null && yamnetChunkCount > 0
-        val yamnetSignals = if (yamnetReady) yamnetDetector?.finish().orEmpty() else emptyList()
+        if (cachedAudio == null && yamnetDetector != null && yamnetChunkCount > 0) {
+            yamnetSignals = yamnetDetector.finish()
+        }
+        val yamnetReady = yamnetSignals.isNotEmpty()
         discoverySignals += yamnetSignals
         val eventCounts = yamnetSignals.groupingBy { it.kind }.eachCount()
         stageLogs += StageStatusLog(
             "Audio event detection",
             yamnetReady,
-            if (yamnetReady) {
-                "YAMNet 521-class scan complete: ${eventCounts["laughter"] ?: 0} laughter, ${eventCounts["applause"] ?: 0} applause, ${eventCounts["cheering"] ?: 0} cheering and ${eventCounts["vocal_reaction"] ?: 0} vocal-reaction windows. ${yamnetLoad.message}"
+            if (cachedAudio != null && yamnetReady) {
+                "YAMNet events reused from audio cache: ${eventCounts["laughter"] ?: 0} laughter, ${eventCounts["applause"] ?: 0} applause, ${eventCounts["cheering"] ?: 0} cheering and ${eventCounts["vocal_reaction"] ?: 0} vocal-reaction windows."
+            } else if (cachedAudio != null) {
+                "Skipped YAMNet re-inference on cache hit to avoid a second full-source audio decode. ${yamnetLoad.message}"
+            } else if (yamnetReady) {
+                "YAMNet sparse 521-class scan complete: ${eventCounts["laughter"] ?: 0} laughter, ${eventCounts["applause"] ?: 0} applause, ${eventCounts["cheering"] ?: 0} cheering and ${eventCounts["vocal_reaction"] ?: 0} vocal-reaction windows. ${yamnetLoad.message}"
             } else if (yamnetDetector != null) "No audio samples reached YAMNet; no event signals were emitted."
             else yamnetLoad.message
         )
@@ -406,7 +411,7 @@ class ClipPipelineService : Service() {
         if (cachedAudio == null && streamRes.isSuccess && energySummary.totalDecodedSec > 0) {
             audioCache.save(
                 cacheKey,
-                CachedAudioAnalysis(energySummary, allCues, vadIntervals, exactTimestamps, whisperDecodeCount, vadProcessingMs, whisperDecodeMs)
+                CachedAudioAnalysis(energySummary, allCues, vadIntervals, exactTimestamps, whisperDecodeCount, vadProcessingMs, whisperDecodeMs, yamnetSignals)
             )
             audioCache.prune()
         }
