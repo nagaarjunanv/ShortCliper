@@ -150,17 +150,17 @@ object ModelCatalog {
         LocalAiModel(
             id = "yamnet_audio_events",
             name = "YAMNet Audio Events",
-            subtitle = "521-class audio model for laughter, applause, cheering and vocal reactions. Runs on-device.",
-            sizeLabel = "~16 MB",
+            subtitle = "Google's 521-class mobile audio model for laughter, applause, cheering and vocal reactions. TensorFlow Lite; isolated from Sherpa-ONNX.",
+            sizeLabel = "~4.1 MB",
             minRamGb = 3,
             tier = ModelTier.BALANCED,
             files = listOf(ModelFileSpec(
-                "yamnet.onnx",
-                "https://huggingface.co/rostrumstudios/yamnet/resolve/8a60ee8/yamnet.onnx"
+                "yamnet.tflite",
+                "https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/latest/yamnet.tflite"
             )),
             isAuxiliary = true,
-            expectedBytes = 16_093_603L,
-            sha256 = "1510041dce24a2e9e84ec546807ac408ae496da6d1ed41bc3ccba649623f8e19"
+            expectedBytes = 4_126_810L,
+            sha256 = "4d8b4a53282dc83ef04e3e7dbc4fbc98082e34e44ed798e16c3a0cdd4c584faf"
         ),
         LocalAiModel(
             id = "transnetv2_scene",
