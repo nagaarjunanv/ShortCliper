@@ -12,11 +12,12 @@ object AsrModelSelector {
     ): WhisperProfile? {
         val longSource = durationMs >= 180_000L
         return if (longSource) {
-            // Base is the long-source balance; Tiny is the fast fallback. Small is
-            // used only when it is the only installed recognizer for long sources.
+            // Long local sources are CPU-bound on phones. Prefer Tiny when installed;
+            // Base/Small remain fallbacks when Tiny is unavailable. Short clips retain the
+            // accuracy-first Small -> Base -> Tiny preference below.
             when {
-                hasBase -> WhisperProfile.BASE
                 hasTiny -> WhisperProfile.TINY
+                hasBase -> WhisperProfile.BASE
                 hasSmall -> WhisperProfile.SMALL
                 else -> null
             }
