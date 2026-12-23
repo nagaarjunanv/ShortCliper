@@ -97,12 +97,12 @@ fun ModelManagerScreen(
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("OpenCV 4.10.0 • Built into APK", fontWeight = FontWeight.Bold, color = c.textPrimary)
                     Text("Native motion-analysis runtime is packaged with the app. No separate model download is required.", style = MaterialTheme.typography.bodySmall, color = Color(0xFF475569))
-                    Text("READY • Initialised on first use", style = MaterialTheme.typography.labelSmall, color = Color(0xFF059669), fontWeight = FontWeight.Bold)
+                    Text("INCLUDED • Initialises on first use", style = MaterialTheme.typography.labelSmall, color = Color(0xFF059669), fontWeight = FontWeight.Bold)
                 }
             }
 
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
