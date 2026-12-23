@@ -227,15 +227,40 @@ fun ClipStudioEditorScreen(
             exportPreviewBlurPlayer.playWhenReady = needsSecondary && editorWasPlayingBeforePreview
         } else if (previewSessionActive) {
             previewSessionActive = false
+            // Continue the editor from the exact point reached in Export Preview, not
+            // the stale position from when the dialog was opened.
+            val previewPosition = if (exportPreviewPlayer.playbackState == Player.STATE_READY) {
+                exportPreviewPlayer.currentPosition
+            } else editorPositionBeforePreview
+            val restorePosition = previewPosition.coerceIn(state.startMs, state.endMs.coerceAtLeast(state.startMs))
             exportPreviewPlayer.pause()
             exportPreviewBlurPlayer.pause()
             exportPreviewPlayer.stop()
             exportPreviewBlurPlayer.stop()
-            val restorePosition = editorPositionBeforePreview
-                .coerceIn(state.startMs, state.endMs.coerceAtLeast(state.startMs))
             exoPlayer.seekTo(restorePosition)
             blurBgPlayer.seekTo(restorePosition)
             if (editorWasPlayingBeforePreview) exoPlayer.play() else exoPlayer.pause()
+        }
+    }
+
+    LaunchedEffect(showExportPreview, showGamingDialog, exportPreviewPlayer, exportPreviewBlurPlayer, state.layoutMode) {
+        var lastModalSyncAtMs = 0L
+        while (showExportPreview || showGamingDialog) {
+            val needsSecondary = showExportPreview && (
+                state.layoutMode == CanvasLayoutMode.BLUR_BG ||
+                state.layoutMode == CanvasLayoutMode.GAMING_SPLIT ||
+                state.layoutMode == CanvasLayoutMode.DUAL_PIP
+            )
+            if (needsSecondary && exportPreviewPlayer.isPlaying &&
+                exportPreviewBlurPlayer.playbackState == Player.STATE_READY) {
+                val driftMs = kotlin.math.abs(exportPreviewBlurPlayer.currentPosition - exportPreviewPlayer.currentPosition)
+                val nowMs = System.currentTimeMillis()
+                if (driftMs > 750L && nowMs - lastModalSyncAtMs >= 1_500L) {
+                    exportPreviewBlurPlayer.seekTo(exportPreviewPlayer.currentPosition)
+                    lastModalSyncAtMs = nowMs
+                }
+            }
+            delay(250L)
         }
     }
 
