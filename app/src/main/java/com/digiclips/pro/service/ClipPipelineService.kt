@@ -315,6 +315,16 @@ class ClipPipelineService : Service() {
         val transcriber = transcriberChoice.first
         val asrModelName = transcriberChoice.second
         val langCode = if (captionLang == CaptionLanguage.TAMIL) "ta" else "en"
+        val asrPrefix = asrModelName.removePrefix("whisper_").removeSuffix("_int8")
+        val asrModelFiles = listOf(
+            "silero_vad.onnx",
+            "$asrPrefix-encoder.int8.onnx",
+            "$asrPrefix-decoder.int8.onnx",
+            "$asrPrefix-tokens.txt"
+        ).joinToString(",") { name ->
+            val file = File(dir, name)
+            "${file.name}:${file.length()}:${file.lastModified()}"
+        }
 
         val audioStageStartedAt = SystemClock.elapsedRealtime()
         val sourceFileForCache = targetUri.path?.let(::File)
@@ -323,8 +333,9 @@ class ClipPipelineService : Service() {
             sourceFile = sourceFileForCache,
             durationMs = durationMs,
             language = langCode,
-            modelProfile = "sherpa-whisper-v2:$asrModelName:" + (dir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }
-                ?.joinToString(",") { "${it.name}:${it.length()}:${it.lastModified()}" } ?: "no-model-files"),
+            // Only ASR/VAD assets affect transcript output. Installing YAMNet, TransNetV2
+            // or Qwen must not invalidate an otherwise reusable audio-analysis cache.
+            modelProfile = "sherpa-whisper-v2:$asrModelName:$asrModelFiles",
             sourceRevision = getSourceRevision(targetUri)
         )
         val audioCache = AudioAnalysisCache(File(filesDir, "analysis_cache/audio"))
