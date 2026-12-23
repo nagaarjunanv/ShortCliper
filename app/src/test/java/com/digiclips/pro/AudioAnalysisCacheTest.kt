@@ -1,5 +1,6 @@
 package com.digiclips.pro
 
+import com.digiclips.pro.ai.HighlightSignal
 import com.digiclips.pro.audio.AudioEnergySummary
 import com.digiclips.pro.audio.VadSpeechInterval
 import com.digiclips.pro.service.AudioAnalysisCache
@@ -20,7 +21,8 @@ class AudioAnalysisCacheTest {
             val expected = CachedAudioAnalysis(
                 AudioEnergySummary(1, floatArrayOf(0.1f, 0.8f, 0.2f), 3),
                 listOf(WordCue("வணக்கம்", 100_000L, 450_000L, false)),
-                listOf(VadSpeechInterval(80L, 500L)), true, 2, 11L, 22L
+                listOf(VadSpeechInterval(80L, 500L)), true, 2, 11L, 22L,
+                listOf(HighlightSignal(1_000L, 2_000L, "laughter", 0.9f, 0.8f))
             )
             cache.save(key, expected)
             val actual = cache.load(key)
@@ -31,6 +33,9 @@ class AudioAnalysisCacheTest {
             assertEquals(100_000L, actual.cues.single().startUs)
             assertEquals(80L, actual.vadIntervals.single().startMs)
             assertTrue(actual.exactTimestamps)
+            assertEquals(1, actual.yamnetSignals.size)
+            assertEquals("laughter", actual.yamnetSignals.single().kind)
+            assertEquals(1_000L, actual.yamnetSignals.single().startMs)
 
             source.appendBytes(byteArrayOf(1, 2, 3))
             val changedKey = AudioAnalysisCache.fingerprint("file://${source.absolutePath}", source, 60_000L, "ta", "model-a")
