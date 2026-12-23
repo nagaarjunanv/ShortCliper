@@ -38,6 +38,30 @@ class ClipBoundarySelectorTest {
         assertTrue(ClipBoundarySelector.overlapRatio(selected[0].startMs, selected[0].endMs, selected[1].startMs, selected[1].endMs) == 0.0)
     }
     @Test
+    fun fillsRequestedCountWithDistinctFallbackSegmentsWhenSnappingCollapsesCandidates() {
+        val proposals = listOf(
+            RawClipProposal(10_000L, 40_000L, "Only scored hook", 95, "Summary", "Why"),
+            RawClipProposal(12_000L, 42_000L, "Duplicate scene", 90, "Duplicate", "Same scene")
+        )
+        val selected = ClipBoundarySelector.refineAndSelectDistinct(
+            proposals = proposals,
+            vadIntervals = emptyList(),
+            videoDurationMs = 60_000L,
+            targetDurationMs = 30_000L,
+            maxClips = 2
+        )
+        assertEquals(2, selected.size)
+        assertEquals(0L, selected[0].startMs)
+        assertEquals(30_000L, selected[0].endMs)
+        assertEquals(30_000L, selected[1].startMs)
+        assertEquals(60_000L, selected[1].endMs)
+        assertTrue(selected.all { it.whyViral.contains("Coverage fallback") })
+        assertEquals(0.0, ClipBoundarySelector.overlapRatio(
+            selected[0].startMs, selected[0].endMs, selected[1].startMs, selected[1].endMs
+        ), 0.0)
+    }
+
+    @Test
     fun expandsShortModelProposalToRequestedCandidateWindowInsteadOfReturning14Seconds() {
         val proposal = RawClipProposal(10_000L, 12_000L, "Short hook", 99, "Summary", "Why")
         val selected = ClipBoundarySelector.refineAndSelectDistinct(

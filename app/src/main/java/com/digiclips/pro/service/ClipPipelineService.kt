@@ -133,7 +133,7 @@ class ClipPipelineService : Service() {
         val stageLogs = mutableListOf<StageStatusLog>()
         val dir = storage.modelsDir
 
-        val resolution = runCatching { ExportResolution.valueOf(job.resolutionName) }.getOrDefault(ExportResolution.HD_720)
+        val resolution = runCatching { ExportResolution.valueOf(job.resolutionName) }.getOrDefault(ExportResolution.FHD_1080)
         val captionLang = runCatching { CaptionLanguage.valueOf(job.captionLanguageName) }.getOrDefault(CaptionLanguage.TANGLISH)
 
         var activeUri: Uri? = job.sourceUriString.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
@@ -315,6 +315,16 @@ class ClipPipelineService : Service() {
         val transcriber = transcriberChoice.first
         val asrModelName = transcriberChoice.second
         val langCode = if (captionLang == CaptionLanguage.TAMIL) "ta" else "en"
+        val asrPrefix = asrModelName.removePrefix("whisper_").removeSuffix("_int8")
+        val asrModelFiles = listOf(
+            "silero_vad.onnx",
+            "$asrPrefix-encoder.int8.onnx",
+            "$asrPrefix-decoder.int8.onnx",
+            "$asrPrefix-tokens.txt"
+        ).joinToString(",") { name ->
+            val file = File(dir, name)
+            "${file.name}:${file.length()}:${file.lastModified()}"
+        }
 
         val audioStageStartedAt = SystemClock.elapsedRealtime()
         val sourceFileForCache = targetUri.path?.let(::File)
@@ -323,12 +333,32 @@ class ClipPipelineService : Service() {
             sourceFile = sourceFileForCache,
             durationMs = durationMs,
             language = langCode,
-            modelProfile = "sherpa-whisper-v2:$asrModelName:" + (dir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }
-                ?.joinToString(",") { "${it.name}:${it.length()}:${it.lastModified()}" } ?: "no-model-files"),
+            // Only ASR/VAD assets affect transcript output. Installing YAMNet, TransNetV2
+            // or Qwen must not invalidate an otherwise reusable audio-analysis cache.
+            modelProfile = "sherpa-whisper-v2:$asrModelName:$asrModelFiles",
             sourceRevision = getSourceRevision(targetUri)
         )
         val audioCache = AudioAnalysisCache(File(filesDir, "analysis_cache/audio"))
         val cachedAudio = audioCache.load(cacheKey)
+        updateStatus(2, if (cachedAudio != null) {
+            "Reusing cached audio, VAD, transcript & YAMNet analysis..."
+        } else {
+            "Preparing on-device YAMNet laughter, applause & reaction detection..."
+        })
+        // YAMNet shares the first audio decode pass. Never decode the whole source a second
+        // time just because the audio cache was hit; older cache entries simply omit YAMNet.
+        val yamnetLoad = if (cachedAudio == null && durationMs >= 10_000L) {
+            YamnetAudioEventDetector.load(applicationContext)
+        } else {
+            YamnetModelLoadResult(null, if (cachedAudio != null) {
+                "YAMNet reused from cache when available; second full-source decode skipped."
+            } else {
+                "Skipped for sources shorter than 10 seconds."
+            })
+        }
+        val yamnetDetector = yamnetLoad.detector
+        var yamnetChunkCount = 0
+        var yamnetSignals: List<HighlightSignal> = cachedAudio?.yamnetSignals.orEmpty()
         val streamRes: Result<Unit> = if (cachedAudio != null) {
             energySummary = cachedAudio.energy
             allCues = cachedAudio.cues
@@ -351,6 +381,10 @@ class ClipPipelineService : Service() {
                         shouldCancel = { cancelRequested }
                     ) { chunkStartSample, pcmChunk ->
                         session?.acceptChunk(chunkStartSample, pcmChunk)
+                        if (yamnetDetector != null) {
+                            yamnetChunkCount++
+                            yamnetDetector.acceptChunk(chunkStartSample, pcmChunk)
+                        }
                     }
                     if (session != null) {
                         val out = session.finish()
@@ -366,10 +400,29 @@ class ClipPipelineService : Service() {
                 }
             }
         }
+        if (cachedAudio == null && yamnetDetector != null && yamnetChunkCount > 0) {
+            yamnetSignals = yamnetDetector.finish()
+        }
+        val yamnetReady = yamnetSignals.isNotEmpty()
+        discoverySignals += yamnetSignals
+        val eventCounts = yamnetSignals.groupingBy { it.kind }.eachCount()
+        stageLogs += StageStatusLog(
+            "Audio event detection",
+            yamnetReady,
+            if (cachedAudio != null && yamnetReady) {
+                "YAMNet events reused from audio cache: ${eventCounts["laughter"] ?: 0} laughter, ${eventCounts["applause"] ?: 0} applause, ${eventCounts["cheering"] ?: 0} cheering and ${eventCounts["vocal_reaction"] ?: 0} vocal-reaction windows."
+            } else if (cachedAudio != null) {
+                "Skipped YAMNet re-inference on cache hit to avoid a second full-source audio decode. ${yamnetLoad.message}"
+            } else if (yamnetReady) {
+                "YAMNet sparse 521-class scan complete: ${eventCounts["laughter"] ?: 0} laughter, ${eventCounts["applause"] ?: 0} applause, ${eventCounts["cheering"] ?: 0} cheering and ${eventCounts["vocal_reaction"] ?: 0} vocal-reaction windows. ${yamnetLoad.message}"
+            } else if (yamnetDetector != null) "No audio samples reached YAMNet; no event signals were emitted."
+            else yamnetLoad.message
+        )
+        yamnetDetector?.close()
         if (cachedAudio == null && streamRes.isSuccess && energySummary.totalDecodedSec > 0) {
             audioCache.save(
                 cacheKey,
-                CachedAudioAnalysis(energySummary, allCues, vadIntervals, exactTimestamps, whisperDecodeCount, vadProcessingMs, whisperDecodeMs)
+                CachedAudioAnalysis(energySummary, allCues, vadIntervals, exactTimestamps, whisperDecodeCount, vadProcessingMs, whisperDecodeMs, yamnetSignals)
             )
             audioCache.prune()
         }
@@ -444,16 +497,24 @@ class ClipPipelineService : Service() {
             }
         }
 
-        // Visual & Face signal scan (scene-motion deltas + ML Kit face/smile presence)
-        updateStatus(2, "Scanning visual scene motion & face reactions...")
-        val visualResult = VisualSignalExtractor.analyze(applicationContext, targetUri, durationMs)
+        val audioProcessingElapsedMs = SystemClock.elapsedRealtime() - audioStageStartedAt
+
+        // Visual scan: OpenCV optical flow + sparse ML Kit face tracking + scene boundaries
+        updateStatus(2, "Scanning OpenCV optical flow, face tracking & scene boundaries...")
+        val visualStageStartedAt = SystemClock.elapsedRealtime()
+        val visualResult = VisualSignalExtractor.analyze(
+            applicationContext, targetUri, durationMs,
+            sceneEngineName = job.sceneDetectionEngineName,
+            onSceneProgress = { done, total -> updateStatus(2, "Scene detection (${job.sceneDetectionEngineName}): $done / $total frames...") }
+        )
+        val visualProcessingElapsedMs = SystemClock.elapsedRealtime() - visualStageStartedAt
         discoverySignals += visualResult.signals
 
-        val audioStageElapsedMs = SystemClock.elapsedRealtime() - audioStageStartedAt
+        val audioStageElapsedMs = audioProcessingElapsedMs + visualProcessingElapsedMs
         if (streamRes.isSuccess && energySummary.totalDecodedSec > 0) {
             val cacheNote = if (cachedAudio != null) "; reused cached audio analysis" else "; cached for reuse"
             val sourceNote = if (youtubeSourceReused) "; reused metadata-validated YouTube source" else ""
-            stageLogs += StageStatusLog("1. Import & Audio+Visual Scan", true, "Audio=${energySummary.totalDecodedSec}s + ${visualResult.sampledFrameCount} visual frames / ${visualResult.faceSamples.size} face hits (${audioStageElapsedMs}ms)$sourceNote$cacheNote")
+            stageLogs += StageStatusLog("1. Import & Audio+Visual Scan", true, "Audio=${energySummary.totalDecodedSec}s; audio/cache/model work=${audioProcessingElapsedMs}ms; visual scan=${visualProcessingElapsedMs}ms; total=${audioStageElapsedMs}ms; ${visualResult.sampledFrameCount} face frames / ${visualResult.sceneCutCount} scene cuts via ${visualResult.sceneEngineUsed}$sourceNote$cacheNote${if (visualResult.sceneEngineMessage.isNotBlank()) "; ${visualResult.sceneEngineMessage}" else ""}")
             val timingNote = if (exactTimestamps) "exact token timestamps" else "estimated VAD/subtitle-segment timing"
             stageLogs += StageStatusLog("2. Transcribe Audio", allCues.isNotEmpty(), "ASR=$asrModelName; Words=${allCues.size}; VAD segments=${vadIntervals.size}; Whisper decodes=$whisperDecodeCount; VAD=${vadProcessingMs}ms; Whisper decode=${whisperDecodeMs}ms${if (cachedAudio != null) " (cache hit)" else ""} ($timingNote)")
         } else {
@@ -833,7 +894,8 @@ class ClipPipelineService : Service() {
                 rmsBins = energySummary.binRmsValues,
                 binDurationSec = energySummary.binDurationSec,
                 clipStartMs = prop.startMs,
-                clipEndMs = prop.endMs
+                clipEndMs = prop.endMs,
+                signals = visualResult.signals + yamnetSignals
             )
             val faceCenter = VisualSignalExtractor.estimateFaceCenterX(visualResult.faceSamples, prop.startMs, prop.endMs) ?: 0.5f
             val clipTx = CueClipper.clipCuesToWindow(allCues, prop.startMs, prop.endMs).joinToString(" ") { it.word }
@@ -1038,7 +1100,75 @@ class ClipPipelineService : Service() {
                     "Downloaded ${sources.size} selected clip window(s); full VOD download was not required for this path.")
             }
             if (sources.isEmpty()) throw IllegalStateException("APK engine returned no usable clip windows.")
-            renderRecoveredSources(job, jobStore, metadata.optString("title", "YouTube Video"), sources, stageLogs)
+
+            // YAMNet adds independent audio-event evidence to the transcript-selected windows.
+            updateStatus(2, "YAMNet: checking selected windows for laughter, applause and reactions...")
+            val yamnetLoad = YamnetAudioEventDetector.load(applicationContext)
+            val yamnet = yamnetLoad.detector
+            var yamnetValidatedWindows = 0
+            val audioRefined = if (yamnet != null) sources.map { source ->
+                yamnet.reset()
+                val eventResult = runCatching {
+                    val decoded = withContext(Dispatchers.IO) {
+                        AudioDecoder.stream16kMonoChunks(
+                            context = applicationContext,
+                            uri = Uri.fromFile(source.file),
+                            startMs = source.startMs,
+                            endMs = source.endMs,
+                            chunkDurationSec = 20,
+                            shouldCancel = { cancelRequested }
+                        ) { sampleStart, pcm -> yamnet.acceptChunk(sampleStart, pcm) }
+                    }
+                    decoded.totalDecodedSec to yamnet.finish()
+                }
+                val eventSignals = eventResult.getOrNull()?.second.orEmpty()
+                if ((eventResult.getOrNull()?.first ?: 0) > 0) yamnetValidatedWindows++
+                val eventPeak = eventSignals.maxOfOrNull { signal ->
+                    val categoryWeight = when (signal.kind) {
+                        "laughter" -> 1.0f
+                        "applause", "cheering" -> 0.78f
+                        "vocal_reaction" -> 0.72f
+                        else -> 0f
+                    }
+                    signal.strength * signal.confidence * categoryWeight
+                } ?: 0f
+                if (eventPeak >= 0.10f) source.copy(
+                    score = ((source.score * 0.82f) + (eventPeak * 100f * 0.18f)).toInt().coerceIn(0, 100),
+                    reason = (source.reason + "; YAMNet audio-event support ${(eventPeak * 100).toInt()}/100").take(360)
+                ) else source
+            } else sources
+            yamnet?.close()
+            stageLogs += StageStatusLog(
+                "3. YAMNet audio-event validation",
+                yamnetValidatedWindows > 0,
+                if (yamnet != null) "Classified audio in $yamnetValidatedWindows selected VOD window(s); model is on-device after first verified download."
+                else yamnetLoad.message
+            )
+
+            // Visual validation of transcript-selected VOD windows. Optical flow is a
+            // secondary cue only; it cannot manufacture semantic action or replace context.
+            updateStatus(2, "OpenCV: validating visual activity in selected clip windows...")
+            var openCvValidatedWindows = 0
+            val visuallyRefined = audioRefined.map { source ->
+                val motionScan = OpenCvVideoMotionScanner.scan(source.file, source.startMs, source.endMs)
+                if (motionScan.engineAvailable && motionScan.sampledFrames >= 2) openCvValidatedWindows++
+                val localMotion = motionScan.signals.asSequence()
+                    .filter { it.kind == "visual_motion" }
+                    .maxOfOrNull { it.strength * it.confidence } ?: 0f
+                if (localMotion >= 0.12f) {
+                    val adjusted = ((source.score * 0.88f) + (localMotion * 100f * 0.12f)).toInt().coerceIn(0, 100)
+                    source.copy(
+                        score = adjusted,
+                        reason = (source.reason + "; OpenCV local-motion support ${(localMotion * 100).toInt()}/100 (secondary visual cue)").take(360)
+                    )
+                } else source
+            }.sortedByDescending { it.score }
+            stageLogs += StageStatusLog(
+                "3. OpenCV visual validation",
+                openCvValidatedWindows > 0,
+                "OpenCV available for $openCvValidatedWindows/${visuallyRefined.size} selected VOD window(s). Local optical-flow activity can adjust score by at most 12%; no semantic action is inferred."
+            )
+            renderRecoveredSources(job, jobStore, metadata.optString("title", "YouTube Video"), visuallyRefined, stageLogs)
         } catch (cancelled: CancellationException) {
             jobStore.updateStatus(JobStatus.CANCELLED, _state.value.stage)
             throw cancelled

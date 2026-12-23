@@ -13,6 +13,8 @@ import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.MediaMetadataRetriever
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -87,15 +89,7 @@ class Media3Clipper(private val context: Context) {
                             return
                         }
                         val validation = runCatching {
-                            require(outFile.exists() && outFile.length() > 1024L) { "Export produced an empty or incomplete MP4." }
-                            val retriever = MediaMetadataRetriever()
-                            try {
-                                retriever.setDataSource(outFile.absolutePath)
-                                val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                                require(duration > 0L) { "Exported MP4 has no readable duration." }
-                            } finally {
-                                retriever.release()
-                            }
+                            validateRenderedMp4(outFile, sourceUri, state)
                         }
                         if (validation.isSuccess) cont.resumeWith(Result.success(outFile))
                         else {
@@ -136,9 +130,15 @@ class Media3Clipper(private val context: Context) {
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                    runCatching { saveToMoviesDigiClipsPro(tempFile, fileName) }
-                        .onSuccess { savedLabel -> onComplete(savedLabel) }
-                        .onFailure { error -> onError(error.localizedMessage ?: "Could not save rendered MP4 to Gallery") }
+                    runCatching { validateRenderedMp4(tempFile, sourceUri, state) }
+                        .onSuccess {
+                            runCatching { saveToMoviesDigiClipsPro(tempFile, fileName) }
+                                .onSuccess { savedLabel -> onComplete(savedLabel) }
+                                .onFailure { error -> onError(error.localizedMessage ?: "Could not save rendered MP4 to Gallery") }
+                        }
+                        .onFailure { error ->
+                            onError(error.localizedMessage ?: "Rendered MP4 failed video/audio validation.")
+                        }
                     tempFile.delete()
                 }
 
@@ -150,6 +150,68 @@ class Media3Clipper(private val context: Context) {
             .build()
 
         transformer.start(composition, tempFile.absolutePath)
+    }
+
+    /**
+     * Validate the actual muxed result, not just file size/duration. This catches the
+     * audio-only MP4 failure mode before a clip is surfaced in Results or saved to Gallery.
+     */
+    private fun validateRenderedMp4(file: File, sourceUri: Uri, state: ClipEditorState) {
+        require(file.isFile && file.length() > 1024L) { "Export produced an empty or incomplete MP4." }
+        val extractor = MediaExtractor()
+        var hasVideo = false
+        var hasAudio = false
+        var videoWidth = 0
+        var videoHeight = 0
+        try {
+            extractor.setDataSource(file.absolutePath)
+            for (index in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(index)
+                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/")) {
+                    hasVideo = true
+                    videoWidth = if (format.containsKey(MediaFormat.KEY_WIDTH)) format.getInteger(MediaFormat.KEY_WIDTH) else 0
+                    videoHeight = if (format.containsKey(MediaFormat.KEY_HEIGHT)) format.getInteger(MediaFormat.KEY_HEIGHT) else 0
+                } else if (mime.startsWith("audio/")) {
+                    hasAudio = true
+                }
+            }
+        } finally {
+            extractor.release()
+        }
+        require(hasVideo && videoWidth > 0 && videoHeight > 0) {
+            "Exported MP4 has no readable video track; refusing audio-only output."
+        }
+
+        val inputHasAudio = runCatching {
+            val input = MediaExtractor()
+            try {
+                input.setDataSource(context, sourceUri, null)
+                (0 until input.trackCount).any { index ->
+                    input.getTrackFormat(index).getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")
+                }
+            } finally {
+                input.release()
+            }
+        }.getOrNull()
+        if (inputHasAudio == true) {
+            require(hasAudio) { "Exported MP4 lost the source audio track." }
+        }
+
+        val retriever = MediaMetadataRetriever()
+        val durationMs = try {
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } finally {
+            retriever.release()
+        }
+        require(durationMs > 0L) { "Exported MP4 has no readable duration." }
+        val expectedMs = ((state.endMs - state.startMs).coerceAtLeast(0L) /
+            state.playbackSpeed.coerceAtLeast(0.1f)).toLong()
+        val toleranceMs = maxOf(1_000L, (expectedMs * 0.12f).toLong())
+        require(durationMs in (expectedMs - toleranceMs).coerceAtLeast(1L)..(expectedMs + toleranceMs)) {
+            "Export duration mismatch: expected about ${expectedMs}ms, received ${durationMs}ms."
+        }
     }
 
     private fun buildComposition(sourceUri: Uri, state: ClipEditorState, cues: List<WordCue>): Composition {

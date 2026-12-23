@@ -13,8 +13,8 @@ android {
         applicationId = "com.digiclips.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 40
-        versionName = "21.5.7"
+        versionCode = 44
+        versionName = "21.6.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -115,6 +115,9 @@ dependencies {
     implementation(files("libs/sherpa-onnx-2.0.3.aar"))
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.1")
     implementation("com.google.mlkit:face-detection:16.1.7")
+    // YAMNet uses TensorFlow Lite so it cannot collide with Sherpa-ONNX native ORT libraries.
+    implementation("org.tensorflow:tensorflow-lite:2.16.1")
+    implementation("org.opencv:opencv:4.10.0")
 
     implementation(platform("androidx.compose:compose-bom:2024.10.01"))
     implementation("androidx.compose.ui:ui")

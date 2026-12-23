@@ -43,6 +43,7 @@ import com.digiclips.pro.service.PersistedPipelineJob
 import com.digiclips.pro.service.PipelineJobStore
 import com.digiclips.pro.video.Media3Clipper
 import com.digiclips.pro.video.WordCue
+import com.digiclips.pro.ai.SceneDetectionEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -55,7 +56,8 @@ data class GenerationConfig(
     val numClips: Int = 2,
     val clipDurationSec: Int = 30,
     val isVertical916: Boolean = true,
-    val resolution: ExportResolution = ExportResolution.HD_720,
+    val resolution: ExportResolution = ExportResolution.FHD_1080,
+    val sceneDetectionEngineName: String = SceneDetectionEngine.PYSCENEDETECT.name,
     val captionsEnabled: Boolean = true,
     val captionLanguage: CaptionLanguage = CaptionLanguage.TANGLISH,
     val activeWordColorHex: Long = 0xFFFACC15L,
@@ -199,6 +201,7 @@ class MainActivity : ComponentActivity() {
                                 clipDurationSec = genConfig.clipDurationSec,
                                 isVertical916 = genConfig.isVertical916,
                                 resolutionName = genConfig.resolution.name,
+                                sceneDetectionEngineName = genConfig.sceneDetectionEngineName,
                                 captionsEnabled = genConfig.captionsEnabled,
                                 captionLanguageName = genConfig.captionLanguage.name,
                                 activeWordColorHex = genConfig.activeWordColorHex,
@@ -543,6 +546,25 @@ fun HomeScreen(
 
             SectionCard {
                 SectionHeading("Output", "Set the clip count, duration and delivery format")
+                Text("SCENE DETECTION", color = sc.textSecondary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SceneDetectionEngine.entries.forEach { engine ->
+                        FilterChip(
+                            selected = config.sceneDetectionEngineName == engine.name,
+                            onClick = { onConfigChange(config.copy(sceneDetectionEngineName = engine.name)) },
+                            label = { Text(engine.label, maxLines = 1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Text(
+                    if (config.sceneDetectionEngineName == SceneDetectionEngine.TRANSNETV2.name)
+                        "TransNetV2 neural shot detection. First run downloads a verified ~30 MB model; inference runs locally."
+                    else
+                        "PySceneDetect Content: lightweight HSV frame-change detection. No model download required.",
+                    color = sc.textSecondary,
+                    style = MaterialTheme.typography.bodySmall
+                )
                 Text("CLIPS", color = sc.textSecondary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     (1..5).forEach { n ->

@@ -1,30 +1,43 @@
 package com.digiclips.pro
 
+import com.digiclips.pro.ai.HighlightSignal
 import com.digiclips.pro.ai.MotionKeyframePlanner
 import com.digiclips.pro.editor.MotionKeyframeType
-import com.digiclips.pro.video.WordCue
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MotionKeyframePlannerTest {
-    @Test fun addsPunchInForEmphaticSpeechAndShakeOnlyForSpeechAlignedEnergySpike() {
-        val cues = listOf(
-            WordCue("normal", 1_000_000L, 1_200_000L),
-            WordCue("twist!", 4_000_000L, 4_300_000L),
-            WordCue("wow!", 9_000_000L, 9_300_000L)
+    @Test fun laughterCanCreateEditAccentWithoutTranscript() {
+        val keyframes = MotionKeyframePlanner.build(
+            cues = emptyList(),
+            rmsBins = FloatArray(0),
+            binDurationSec = 1,
+            clipStartMs = 10_000L,
+            clipEndMs = 40_000L,
+            signals = listOf(HighlightSignal(19_000L, 20_000L, "laughter", 0.95f, 0.9f))
         )
-        val rms = floatArrayOf(0.05f, 0.05f, 0.05f, 0.05f, 0.8f, 0.05f, 0.05f, 0.05f, 0.05f, 0.05f)
-        val result = MotionKeyframePlanner.build(cues, rms, 1, 0L, 12_000L)
-        assertEquals(2, result.size)
-        assertEquals(MotionKeyframeType.SHAKE, result.first().type)
-        assertEquals(MotionKeyframeType.PUNCH_IN, result.last().type)
-        assertEquals(4_000L, result.first().timeMs)
+        assertEquals(1, keyframes.size)
+        assertEquals(MotionKeyframeType.PUNCH_IN, keyframes.single().type)
+        assertEquals(9_500L, keyframes.single().timeMs)
     }
 
-    @Test fun noPunctuationMeansNoInventedMotionEvents() {
-        val result = MotionKeyframePlanner.build(
-            listOf(WordCue("hello", 1_000_000L, 1_300_000L)), floatArrayOf(1f), 1, 0L, 5_000L
+    @Test fun localVisualMotionCreatesGentleZoomAccent() {
+        val keyframes = MotionKeyframePlanner.build(
+            emptyList(), FloatArray(0), 1, 0L, 30_000L,
+            signals = listOf(HighlightSignal(8_000L, 9_000L, "visual_motion", 0.9f, 0.8f))
         )
-        assertTrue(result.isEmpty())
+        assertTrue(keyframes.any { it.type == MotionKeyframeType.ZOOM_IN })
+    }
+
+    @Test fun nearbyEventsDoNotCreateCrowdedEditAccents() {
+        val keyframes = MotionKeyframePlanner.build(
+            emptyList(), FloatArray(0), 1, 0L, 30_000L,
+            signals = listOf(
+                HighlightSignal(5_000L, 5_500L, "laughter", 0.9f, 0.9f),
+                HighlightSignal(6_000L, 6_500L, "applause", 0.9f, 0.9f)
+            )
+        )
+        assertEquals(1, keyframes.size)
     }
 }

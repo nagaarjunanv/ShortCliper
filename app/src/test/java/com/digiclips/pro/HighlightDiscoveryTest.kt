@@ -42,6 +42,41 @@ class HighlightDiscoveryTest {
         })
     }
 
+    @Test fun laughterAndActionAreRankedAsDistinctSemanticEvents() {
+        val signals = listOf(
+            HighlightSignal(20_000, 25_000, "laughter", 0.98f, 0.96f),
+            HighlightSignal(100_000, 110_000, "action_event", 0.92f, 0.90f)
+        )
+        val result = HighlightDiscovery.discover(180_000, 20_000, FloatArray(180) { 0.01f }, 1, emptyList(), signals, 6)
+        assertTrue(result.any { it.evidence.contains("Laughter event detected") })
+        assertTrue(result.any { it.evidence.contains("Recognized action event") })
+    }
+
+    @Test fun sceneCutsAnchorCandidatesButNeverBecomePositiveInterestEvidence() {
+        val result = HighlightDiscovery.discover(120_000, 20_000, FloatArray(120) { 0.05f }, 1, emptyList(),
+            listOf(HighlightSignal(60_000, 60_500, "scene_cut", 1f, 1f)), 10)
+        val cutWindow = result.first { it.startMs <= 60_250L && it.endMs >= 60_250L }
+        assertFalse(cutWindow.evidence.any { it.contains("scene", ignoreCase = true) })
+    }
+
+    @Test fun genericAudioBurstIsNeverDescribedAsLaughter() {
+        val result = HighlightDiscovery.discover(60_000, 20_000,
+            FloatArray(60) { if (it == 20) 0.8f else 0.05f }, 1, emptyList(), emptyList(), 5)
+        assertTrue(result.none { it.evidence.any { e -> e.contains("laughter", ignoreCase = true) } })
+    }
+
+    @Test fun highPriorityLaughterSurvivesLongVideoSeedLimit() {
+        val lowPriorityFaces = (0 until 240).map { i ->
+            val start = i * 3_000L
+            HighlightSignal(start, start + 500L, "face_presence", 1f, 1f)
+        }
+        val signals = lowPriorityFaces + HighlightSignal(800_000L, 801_000L, "laughter", 0.96f, 0.96f)
+        val result = HighlightDiscovery.discover(
+            1_000_000L, 20_000L, FloatArray(1_000) { 0.05f }, 1, emptyList(), signals, 10
+        )
+        assertTrue(result.any { it.evidence.contains("Laughter event detected") })
+    }
+
     @Test fun emptySignalsStillReturnSafeFallbackWindow() {
         val result = HighlightDiscovery.discover(40_000, 30_000, floatArrayOf(), 5, emptyList())
         assertEquals(1, result.size)

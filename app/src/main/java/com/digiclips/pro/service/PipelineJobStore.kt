@@ -17,6 +17,7 @@ data class PersistedPipelineJob(
     val clipDurationSec: Int,
     val isVertical916: Boolean,
     val resolutionName: String,
+    val sceneDetectionEngineName: String = "PYSCENEDETECT",
     val captionsEnabled: Boolean,
     val captionLanguageName: String,
     val activeWordColorHex: Long,
@@ -42,6 +43,7 @@ class PipelineJobStore(private val jobFile: File) {
             put("clipDurationSec", job.clipDurationSec)
             put("isVertical916", job.isVertical916)
             put("resolutionName", job.resolutionName)
+            put("sceneDetectionEngineName", job.sceneDetectionEngineName)
             put("captionsEnabled", job.captionsEnabled)
             put("captionLanguageName", job.captionLanguageName)
             put("activeWordColorHex", job.activeWordColorHex)
@@ -82,7 +84,8 @@ class PipelineJobStore(private val jobFile: File) {
                 numClips = o.optInt("numClips", 2),
                 clipDurationSec = o.optInt("clipDurationSec", 30),
                 isVertical916 = o.optBoolean("isVertical916", true),
-                resolutionName = o.optString("resolutionName", "HD_720"),
+                resolutionName = o.optString("resolutionName", "FHD_1080"),
+                sceneDetectionEngineName = o.optString("sceneDetectionEngineName", "PYSCENEDETECT"),
                 captionsEnabled = o.optBoolean("captionsEnabled", true),
                 captionLanguageName = o.optString("captionLanguageName", "TANGLISH"),
                 activeWordColorHex = o.optLong("activeWordColorHex", 0xFFFACC15L),

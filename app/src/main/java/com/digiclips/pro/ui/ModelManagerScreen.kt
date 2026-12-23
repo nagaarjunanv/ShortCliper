@@ -88,14 +88,27 @@ fun ModelManagerScreen(
                 }
             }
 
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = c.surface),
+                border = BorderStroke(1.dp, Color(0xFF10B981)),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("OpenCV 4.10.0 • Built into APK", fontWeight = FontWeight.Bold, color = c.textPrimary)
+                    Text("Native motion-analysis runtime is packaged with the app. No separate model download is required.", style = MaterialTheme.typography.bodySmall, color = Color(0xFF475569))
+                    Text("INCLUDED • Initialises on first use", style = MaterialTheme.typography.labelSmall, color = Color(0xFF059669), fontWeight = FontWeight.Bold)
+                }
+            }
+
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(ModelCatalog.models, key = { "${it.id}_$refreshTick" }) { model ->
                     val downloaded = storage.isDownloaded(model)
-                    val isActive = activeId == model.id || (model.tier == ModelTier.SPEECH && downloaded)
+                    val isActive = activeId == model.id || ((model.tier == ModelTier.SPEECH || model.isAuxiliary) && downloaded)
                     val progress = progressMap[model.id]
                     val ramOk = deviceRamGb >= model.minRamGb
 
@@ -157,7 +170,11 @@ fun ModelManagerScreen(
                                 Text("Downloading... $progress%", style = MaterialTheme.typography.labelSmall, color = Color(0xFF4F46E5))
                             } else if (downloaded) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (model.tier != ModelTier.SPEECH) {
+                                    if (model.isAuxiliary) {
+                                        OutlinedButton(onClick = {}, enabled = false, modifier = Modifier.weight(1f)) {
+                                            Text("Installed • Available")
+                                        }
+                                    } else if (model.tier != ModelTier.SPEECH) {
                                         Button(
                                             onClick = {
                                                 storage.setActiveModel(model.id)
