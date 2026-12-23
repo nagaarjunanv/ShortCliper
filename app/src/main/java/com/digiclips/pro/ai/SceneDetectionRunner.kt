@@ -12,6 +12,8 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.security.MessageDigest
 import kotlin.math.abs
@@ -77,7 +79,7 @@ object SceneDetectionRunner {
         try {
             retriever.setDataSource(context, uri)
             while (windowStart < frameCount) {
-                val input = FloatBuffer.allocate(100 * 27 * 48 * 3)
+                val input = ByteBuffer.allocateDirect(100 * 27 * 48 * 3 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
                 var lastBitmap: Bitmap? = null
                 for (offset in 0 until 100) {
                     val frameIndex = (windowStart + offset).coerceAtMost(frameCount - 1)
@@ -108,9 +110,12 @@ object SceneDetectionRunner {
                     try {
                         val outputValue = result.get(outputName).orElseThrow { IllegalStateException("TransNetV2 output tensor missing: $outputName") }
                         val values = flatten((outputValue as OnnxTensor).value)
+                        require(values.isNotEmpty() && values.all { it.isFinite() && it in 0f..1f }) {
+                            "TransNetV2 returned values outside its expected probability range."
+                        }
                         for (i in values.indices) {
                             // The TransNetV2 single-frame head returns probabilities [0, 1].
-                            val probability = values[i].toDouble().coerceIn(0.0, 1.0)
+                            val probability = values[i].toDouble()
                             val timeMs = (windowStart + i) * 40L
                             if (probability >= 0.50 && timeMs > 0L && timeMs < durationMs &&
                                 (cuts.isEmpty() || timeMs - cuts.last() >= 480L)) cuts += timeMs
